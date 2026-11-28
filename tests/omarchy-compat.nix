@@ -233,5 +233,34 @@ pkgs.testers.runNixOSTest {
         status_json = json.loads(workstation.succeed(as_thomas("omarchnix status --json")).strip())
         assert status_json["shellRunning"] is True, f"expected shellRunning=True, got {status_json!r}"
         assert len(status_json["agentSkills"]) == 4, f"expected 4 agent skill dirs, got {status_json!r}"
+
+    with subtest("Notifications show Clear all when 2+ are active and dismissAll clears them"):
+        workstation.wait_until_succeeds(
+            as_thomas("test \"$(omarchy-shell notifications ping)\" = ok"),
+            timeout=60,
+        )
+        workstation.succeed(as_thomas("omarchy-shell notifications dismissAll"))
+        workstation.wait_until_succeeds(
+            as_thomas("test \"$(omarchy-shell notifications count)\" = 0"),
+            timeout=15,
+        )
+
+        workstation.succeed(as_thomas("omarchy-notification-send --app-name Tuta 'New Tuta email received.'"))
+        workstation.wait_until_succeeds(
+            as_thomas("omarchy-shell notifications probe | jq -e '.activeCount == 1 and .showClearAll == false'"),
+            timeout=15,
+        )
+
+        workstation.succeed(as_thomas("omarchy-notification-send --app-name Tuta 'New Tuta email received.'"))
+        workstation.wait_until_succeeds(
+            as_thomas("omarchy-shell notifications probe | jq -e '.activeCount == 2 and .showClearAll == true'"),
+            timeout=15,
+        )
+
+        workstation.succeed(as_thomas("omarchy-shell notifications dismissAll"))
+        workstation.wait_until_succeeds(
+            as_thomas("omarchy-shell notifications probe | jq -e '.toasts == 0 and .activeCount == 0 and .showClearAll == false'"),
+            timeout=15,
+        )
   '';
 }

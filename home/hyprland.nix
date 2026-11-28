@@ -265,6 +265,16 @@ let
       ''hl.dsp.global("omarchy:ipc.media.previous")''
     else
       ''hl.dsp.exec_cmd("${playerctl} previous")'';
+  notifActDsp = ''hl.dsp.global("omarchy:ipc.notifications.act")'';
+  notifDismissOneDsp = ''hl.dsp.global("omarchy:ipc.notifications.dismissOne")'';
+  notifDismissAllDsp = ''hl.dsp.global("omarchy:ipc.notifications.dismissAll")'';
+  notifShowHistoryDsp = ''hl.dsp.global("omarchy:ipc.notifications.showHistory")'';
+  notifKeyboardCmd = "${omarchyShellCmd} notifications keyboard";
+  notifSilenceCmd =
+    if omarchyShellBin != "" then
+      "${omarchyShellBin}/omarchy-toggle-notification-silencing"
+    else
+      "omarchy-toggle-notification-silencing";
 
   mkBind = keys: dsp: {
     _args = [
@@ -1873,7 +1883,18 @@ in
           locked = true;
         })
       ]
-      ++ workspaceBinds;
+      ++ workspaceBinds
+      ++ lib.optionals (cfg.shell.backend == "omarchy-shell") [
+        # Notifications: dismiss all (Cmd/Option+Shift+,), act (Cmd+,), dismiss one (Cmd+Option+,),
+        # keyboard mode (Cmd+Ctrl+,), history (Cmd+Shift+Option+,), Do Not Disturb (Cmd+Ctrl+Option+,).
+        (mkBind "SUPER + comma" notifActDsp)
+        (mkBind "SUPER + SHIFT + comma" notifDismissAllDsp)
+        (mkBind "ALT + SHIFT + comma" notifDismissAllDsp)
+        (mkBind "SUPER + ALT + comma" notifDismissOneDsp)
+        (mkBind "SUPER + SHIFT + ALT + comma" notifShowHistoryDsp)
+        (mkBind "SUPER + CTRL + comma" "hl.dsp.exec_cmd(${builtins.toJSON notifKeyboardCmd})")
+        (mkBind "SUPER + CTRL + ALT + comma" "hl.dsp.exec_cmd(${builtins.toJSON notifSilenceCmd})")
+      ];
     };
   };
 

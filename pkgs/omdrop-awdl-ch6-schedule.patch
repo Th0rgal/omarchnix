@@ -7,7 +7,7 @@ index a9e33a4..cb52fe6 100644
  peer, mch, shape = int(sys.argv[1]), int(sys.argv[2]), sys.argv[3]
  slots={'sparse':[peer,0,149,0,0,0,0,0,mch,0,149,0,0,0,0,0],
 -       'dense': [peer,peer,149,0,0,0,0,peer,mch,peer,149,peer,0,0,0,peer],
-+       'dense': [mch,peer,149,0,mch,0,0,peer,mch,peer,149,peer,mch,0,0,peer],
++       'dense': [peer,peer,149,0,peer,0,mch,peer,0,peer,149,peer,0,peer,peer,mch],
 +       'dense-apple': [peer,peer,149,0,0,0,0,peer,mch,peer,149,peer,0,0,0,peer],
         'full':  [peer,peer,149,peer,peer,149,peer,peer,mch,peer,149,peer,peer,149,peer,peer],
         'dense44':[peer,peer,149,peer,peer,peer,peer,peer,mch,peer,149,peer,peer,peer,peer,peer]}[shape]
@@ -21,7 +21,7 @@ index e5b6bd4..57f2dca 100644
  def slots_for(peer, mch, shape):
      return {'sparse': [peer, 0, 149, 0, 0, 0, 0, 0, mch, 0, 149, 0, 0, 0, 0, 0],
 -            'dense': [peer, peer, 149, 0, 0, 0, 0, peer, mch, peer, 149, peer, 0, 0, 0, peer],
-+            'dense': [mch, peer, 149, 0, mch, 0, 0, peer, mch, peer, 149, peer, mch, 0, 0, peer],
++            'dense': [peer, peer, 149, 0, peer, 0, mch, peer, 0, peer, 149, peer, 0, peer, peer, mch],
 +            'dense-apple': [peer, peer, 149, 0, 0, 0, 0, peer, mch, peer, 149, peer, 0, 0, 0, peer],
              'full': [peer, peer, 149, peer, peer, 149, peer, peer, mch, peer, 149, peer, peer, 149, peer, peer],
              'dense44': [peer, peer, 149, peer, peer, peer, peer, peer, mch, peer, 149, peer, peer, peer, peer, peer],

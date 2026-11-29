@@ -55,6 +55,41 @@ def main() -> None:
     idle_tail_secs = float(os.environ.get("SGV2_IDLE_TAIL_SECS", "8.0"))
     new_link_grace_secs = float(os.environ.get("SGV2_NEW_LINK_GRACE_SECS", "8.0"))
 
+    class CachedGraph(sgv2.Graph):
+        """Graph with lookups memoised between pumps.
+
+        `objs` only mutates inside `pump()`, but the upstream loop calls
+        `node_id()`/`of_type()` dozens of times per tick (and once per
+        PipeWire event for the early-wake check), each a linear scan with
+        string matching over every node/port/link. Index once per pump
+        instead; results are identical.
+        """
+
+        def __init__(self):
+            super().__init__()
+            self._types = {}
+            self._names = None
+
+        def pump(self, timeout, extra=()):
+            self._types = {}
+            self._names = None
+            return super().pump(timeout, extra)
+
+        def of_type(self, t):
+            hit = self._types.get(t)
+            if hit is None:
+                hit = self._types[t] = super().of_type(t)
+            return list(hit)
+
+        def node_id(self, name):
+            if self._names is None:
+                names = {}
+                for o in super().of_type("Node"):
+                    n = (o["info"].get("props") or {}).get("node.name")
+                    names.setdefault(n, o["id"])
+                self._names = names
+            return self._names.get(name)
+
     class IdleSession(sgv2.Session):
         def __init__(self, m, c):
             super().__init__(m, c)
@@ -235,7 +270,7 @@ def main() -> None:
     args = ap.parse_args()
     c = sgv2.machine(args)
     card = sgv2.Card(c["card"])
-    g = sgv2.Graph()
+    g = CachedGraph()
     s = IdleSession(args.machine, c)
     report = f"/run/speakerguardd/{os.getuid()}/helper/session"
 

@@ -126,6 +126,7 @@ Item {
       onRead: function(line) {
         var text = String(line || "").trim()
         if (!text) return
+        reconnectTimer.failures = 0
         try {
           var next = JSON.parse(text)
           root.snapshot = next
@@ -145,9 +146,13 @@ Item {
 
   Timer {
     id: reconnectTimer
-    interval: 2500
+    // Back off 2.5s -> 80s while the daemon is down so an absent `oura-ctl`
+    // does not respawn a process every 2.5s forever; reset on the first line.
+    property int failures: 0
+    interval: Math.min(80000, 2500 * (1 << Math.min(failures, 5)))
     repeat: false
     onTriggered: {
+      failures += 1
       if (!subProc.running) subProc.running = true
     }
   }

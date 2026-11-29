@@ -242,6 +242,7 @@
           inherit (pkgs) flea;
           inherit (pkgs) turbo-lean;
           inherit (pkgs) orb-desktop;
+          inherit (pkgs) orb-dev;
           inherit (pkgs) scribe-desktop;
           inherit (pkgs) notion-calendar;
           inherit (pkgs) claude-desktop;

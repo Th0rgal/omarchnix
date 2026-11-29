@@ -137,8 +137,11 @@ Item {
 
   Timer {
     id: watchRestartTimer
-    interval: 1500
+    // Back off 1.5s -> 48s while the murmure socket is unavailable.
+    property int failures: 0
+    interval: Math.min(48000, 1500 * (1 << Math.min(failures, 5)))
     onTriggered: {
+      failures += 1
       if (!watchSock.connected) watchSock.connected = true
     }
   }
@@ -197,6 +200,7 @@ Item {
     connected: true
     onConnectedChanged: {
       if (connected) {
+        watchRestartTimer.failures = 0
         write('{"op":"watch"}\n')
         flush()
       } else {

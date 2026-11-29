@@ -308,11 +308,11 @@
         ]
       },
       "locked": {
-        "lastModified": 1795950162,
-        "narHash": "sha256-/1KAk3QRnWEzjVEGKrqzb/YlKevGr44Ix7VlOo9F9Hg=",
+        "lastModified": 1795950246,
+        "narHash": "sha256-KveGqJCfjpEkvjIg/tOIqrFJxPOUAZMaFjU4WlYQq+c=",
         "owner": "Th0rgal",
         "repo": "orb",
-        "rev": "bcf73e22231f90fa44e0359cc6cf6f198ac711b3",
+        "rev": "dd20fec018f09bf62c0507b0b5e97bada19ec862",
         "type": "github"
       },
       "original": {

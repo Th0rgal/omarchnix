@@ -62,6 +62,7 @@
   # (see github.com/Th0rgal/nixos-config).
   environment.systemPackages = with pkgs; [
     orb-desktop
+    orb-dev
     age
     rclone
     restic

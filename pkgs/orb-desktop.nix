@@ -29,6 +29,10 @@
   pipewire,
   murmure,
   sandboxed-sh,
+  # Optional lightweight backend (`inputs.orb.packages.<system>.orb-desktop-bins`):
+  # just the binaries the desktop shell needs, without compiling OrbCore + OrbNode.
+  # When null (input not yet exposing it) the full `sandboxed-sh` is used.
+  orb-desktop-bins ? null,
   orbSrc,
   autoPatchelfHook,
   glibc,
@@ -41,19 +45,27 @@ let
   # all Lean 4 modules once via `turbo-lean` + `clang`/`lld`; add `autoPatchelfHook`
   # + `glibc` so linked ELF binaries carry the Nixpkgs dynamic loader. Linux GGUF
   # Speech-to-Text now ships upstream in `Rpc.lean`.
-  sandboxedShOffline = sandboxed-sh.overrideAttrs (old: {
-    nativeBuildInputs =
-      (old.nativeBuildInputs or [ ])
-      ++ [ python3 ]
-      ++ lib.optionals stdenv.hostPlatform.isLinux [
-        autoPatchelfHook
-      ];
-    buildInputs =
-      (old.buildInputs or [ ])
-      ++ lib.optionals stdenv.hostPlatform.isLinux [
-        glibc
-      ];
-  });
+  patchelfBackend =
+    pkg:
+    pkg.overrideAttrs (old: {
+      nativeBuildInputs =
+        (old.nativeBuildInputs or [ ])
+        ++ [ python3 ]
+        ++ lib.optionals stdenv.hostPlatform.isLinux [
+          autoPatchelfHook
+        ];
+      buildInputs =
+        (old.buildInputs or [ ])
+        ++ lib.optionals stdenv.hostPlatform.isLinux [
+          glibc
+        ];
+    });
+
+  # Full backend (kept lazily for `passthru.sandboxed-sh` consumers such as the
+  # mesh/tether modules) and the one the desktop shell actually links against.
+  sandboxedShFull = patchelfBackend sandboxed-sh;
+  sandboxedShOffline =
+    if orb-desktop-bins != null then patchelfBackend orb-desktop-bins else sandboxedShFull;
 
   pnpmDeps = fetchPnpmDeps {
     pname = "orb-desktop";
@@ -607,7 +619,8 @@ stdenv.mkDerivation {
   '';
 
   passthru = {
-    sandboxed-sh = sandboxedShOffline;
+    sandboxed-sh = sandboxedShFull;
+    backend = sandboxedShOffline;
     inherit orb-ui;
   };
 

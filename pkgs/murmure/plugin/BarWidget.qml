@@ -40,8 +40,11 @@ BarWidget {
 
   Timer {
     id: watchRestart
-    interval: 2500
+    // Back off 2.5s -> 80s while the murmure socket is unavailable.
+    property int failures: 0
+    interval: Math.min(80000, 2500 * (1 << Math.min(failures, 5)))
     onTriggered: {
+      failures += 1
       if (!root.service && !barWatchSock.connected) barWatchSock.connected = true
     }
   }
@@ -60,6 +63,7 @@ BarWidget {
     connected: !root.service
     onConnectedChanged: {
       if (connected) {
+        watchRestart.failures = 0
         write('{"op":"watch"}\n')
         flush()
       } else if (!root.service) {

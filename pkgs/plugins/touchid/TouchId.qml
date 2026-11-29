@@ -368,8 +368,11 @@ Item {
 
   Timer {
     id: monitorRestartTimer
-    interval: 2000
+    // Back off 2s -> 64s if the monitor binary keeps exiting; reset on output.
+    property int failures: 0
+    interval: Math.min(64000, 2000 * (1 << Math.min(failures, 5)))
     onTriggered: {
+      failures += 1
       if (!monitorProc.running) monitorProc.running = true
     }
   }
@@ -412,7 +415,7 @@ Item {
     id: monitorProc
     command: [root.monitorBinPath]
     stdout: SplitParser {
-      onRead: function(line) { root.handleMonitorLine(line) }
+      onRead: function(line) { monitorRestartTimer.failures = 0; root.handleMonitorLine(line) }
     }
     onExited: {
       monitorRestartTimer.restart()

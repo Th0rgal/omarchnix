@@ -148,6 +148,7 @@ in
     buildPlugin = final.omarchnix.buildPlugin;
   };
   orb-agent-sync = final.callPackage ../pkgs/orb-agent-sync.nix { };
+  orb-dev = final.callPackage ../pkgs/orb-dev.nix { };
   flea = final.callPackage ../pkgs/flea.nix {
     omarchySrc = inputs.omarchy;
   };
@@ -159,6 +160,10 @@ in
   };
   orb-desktop = final.callPackage ../pkgs/orb-desktop.nix {
     orbSrc = inputs.orb;
+    # Prefer Orb's slim `orb-desktop-bins` (no OrbCore/OrbNode compile) when the
+    # pinned input exposes it; otherwise fall back to the full `sandboxed-sh`.
+    orb-desktop-bins =
+      (inputs.orb.packages.${final.stdenv.hostPlatform.system} or { }).orb-desktop-bins or null;
     # Orb's release pairs the backend with its audited turbo-lean revision.
     sandboxed-sh = final.callPackage "${inputs.orb}/nix/package.nix" {
       buildDesktop = true;

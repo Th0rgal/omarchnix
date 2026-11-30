@@ -1,0 +1,76 @@
+--- a/aurora_fido/touchid.py
++++ b/aurora_fido/touchid.py
+@@ -23,6 +23,7 @@
+ only.
+ """
+ 
++import fcntl
+ import hashlib
+ import html
+ import logging
+@@ -149,7 +150,7 @@
+ 
+     def _env(self, uid):
+         run = f"/run/user/{uid}"
+-        return {"PATH": "/usr/bin:/bin", "XDG_RUNTIME_DIR": run,
++        return {"PATH": "@notifierPath@", "XDG_RUNTIME_DIR": run,
+                 "DBUS_SESSION_BUS_ADDRESS": f"unix:path={run}/bus"}
+ 
+     def _as_user(self, uid, argv):
+@@ -207,6 +208,26 @@
+           "verify-remove-and-retry"}
+ 
+ 
++def publish_prompt(uid, title, directory="/run/aurora-fido"):
++    """A root-owned title, visible only to the seat user while fprintd is claimed."""
++    path = os.path.join(directory, f"prompt-{uid}")
++    fd = None
++    try:
++        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600)
++        os.write(fd, "".join(c for c in title if c.isprintable())[:240].encode())
++        if os.geteuid() != uid:
++            subprocess.run(["@setfacl@", "-m", f"u:{uid}:r", path], check=True, timeout=2)
++        # POSIX write locks require a writable fd: a reader cannot revive a
++        # stale title. The kernel drops the lock even if the daemon crashes.
++        fcntl.lockf(fd, fcntl.LOCK_EX | fcntl.LOCK_NB, 0, 0, os.SEEK_SET)
++        return fd
++    except (OSError, subprocess.SubprocessError) as exc:
++        if fd is not None:
++            os.close(fd)
++        log.warning("could not publish active Touch ID prompt: %s", exc)
++        return None
++
++
+ class FprintdVerifier(Verifier):
+     def __init__(self, user="auto", timeout=30.0, max_tries=3, notifier=None):
+         self.user = user
+@@ -247,6 +268,7 @@
+         bus = None
+         dev = None
+         claimed = False
++        prompt_fd = None
+         sub = None
+         note = None
+         try:
+@@ -300,6 +322,7 @@
+             note = self.notifier.show(uid, prompt.title(),
+                                       prompt.detail or "Touch the Touch ID sensor",
+                                       self.timeout)
++            prompt_fd = publish_prompt(uid, prompt.title())
+             waiting()
+             tries = 0
+             result = None
+@@ -344,6 +367,13 @@
+             log.warning("fprintd error: %s", e.message)
+             return UNAVAILABLE
+         finally:
++            if prompt_fd is not None:
++                try:
++                    os.unlink(f"/run/aurora-fido/prompt-{uid}")
++                except OSError as exc:
++                    log.warning("could not remove Touch ID prompt: %s", exc)
++                finally:
++                    os.close(prompt_fd)
+             if bus is not None and dev is not None and claimed:
+                 for m in ("VerifyStop", "Release"):
+                     try:

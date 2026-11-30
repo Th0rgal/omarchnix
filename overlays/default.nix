@@ -286,3 +286,22 @@ in
     doInstallCheck = false;
   };
 }
+// prev.lib.optionalAttrs (prev ? aurora-fido) {
+  aurora-fido = prev.aurora-fido.overrideAttrs (old: {
+    patches = (old.patches or [ ]) ++ [ ../pkgs/patches/aurora-fido-prompt.patch ];
+    postCheck = (old.postCheck or "") + ''
+      PYTHONPATH=. python3 ${../tests/aurora-fido-prompt.py}
+    '';
+    postPatch = (old.postPatch or "") + ''
+      substituteInPlace aurora_fido/touchid.py \
+        --replace-fail '@setfacl@' '${final.acl}/bin/setfacl' \
+        --replace-fail '@notifierPath@' '${
+          final.lib.makeBinPath [
+            final.util-linux
+            final.libnotify
+            final.glib.bin
+          ]
+        }'
+    '';
+  });
+}

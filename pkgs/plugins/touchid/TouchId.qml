@@ -245,9 +245,10 @@ Item {
       previewStep1.stop()
       previewStep2.stop()
       previewStep3.stop()
+      if (ev.callerApp === "Security key") root.ipcContextActive = false
       if (!root.ipcContextActive) {
         root.appName = String(ev.callerApp || "")
-        root.subtitle = String(ev.callerSubtitle || "Touch sensor to authenticate")
+        root.subtitle = String(ev.callerSubtitle || "Requester unknown")
         root.cancelPid = Number(ev.cancelPid || 0)
       }
       root.retryReason = ""
@@ -437,7 +438,7 @@ Item {
       root.previewActive = false
       root.ipcContextActive = true
       root.appName = String(p.app || "")
-      root.subtitle = String(p.subtitle || "Touch sensor to authenticate")
+      root.subtitle = String(p.subtitle || "")
       root.cancelPid = Number(p.pid || 0)
       if (!root.surfaceMapped || root.authState === "matched") {
         root.authState = "waiting"
@@ -832,7 +833,7 @@ Item {
 
           Text {
             width: parent.width
-            visible: root.subtitle.trim().length > 0
+            visible: root.subtitle.trim().length > 0 && root.subtitle.trim() !== root.statusCaption
             horizontalAlignment: Text.AlignHCenter
             text: root.subtitle
             textFormat: Text.PlainText

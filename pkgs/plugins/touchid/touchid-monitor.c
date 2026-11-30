@@ -7,6 +7,7 @@
 #include <ctype.h>
 #include <dirent.h>
 #include <errno.h>
+#include <fcntl.h>
 #include <gio/gio.h>
 #include <glib-unix.h>
 #include <glib.h>
@@ -16,6 +17,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/prctl.h>
+#include <sys/stat.h>
 #include <sys/socket.h>
 #include <sys/un.h>
 #include <unistd.h>
@@ -322,6 +324,25 @@ static gboolean argv0_base_is(GPtrArray *argv, const char *target) {
     return strcmp(base, target) == 0;
 }
 
+/* aurora-fidod publishes this after claiming the reader and before VerifyStart.
+ * Unlocked entries are stale, including after a verifier crash. */
+static char *active_fido_title(uid_t uid) {
+    char path[80], title[1024];
+    snprintf(path, sizeof(path), "/run/aurora-fido/prompt-%u", (unsigned)uid);
+    int fd = open(path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK);
+    if (fd < 0) return NULL;
+    struct stat st;
+    struct flock lock = { .l_type = F_RDLCK, .l_whence = SEEK_SET };
+    char *value = NULL;
+    if (fstat(fd, &st) == 0 && S_ISREG(st.st_mode) && st.st_uid == 0 &&
+        fcntl(fd, F_GETLK, &lock) == 0 && lock.l_type == F_WRLCK) {
+        ssize_t n = read(fd, title, sizeof(title) - 1);
+        if (n > 0 && g_utf8_validate(title, n, NULL)) value = g_strndup(title, n);
+    }
+    close(fd);
+    return value;
+}
+
 static void inspect_caller(CallerInfo *out) {
     memset(out, 0, sizeof(*out));
     int my_uid = (int)getuid();
@@ -388,10 +409,16 @@ static void inspect_caller(CallerInfo *out) {
         return;
     }
 
+    out->caller_subtitle = active_fido_title(my_uid);
+    if (out->caller_subtitle) {
+        out->caller_app = g_strdup("Security key");
+        g_hash_table_unref(procs);
+        return;
+    }
+
     int best_fp_pid = 0;
     int best_sudo_pid = 0;
     ProcInfo *best_sudo_pi = NULL;
-    gboolean has_fidod = FALSE;
 
     GHashTableIter iter;
     gpointer key, val;
@@ -408,9 +435,6 @@ static void inspect_caller(CallerInfo *out) {
                 best_sudo_pid = pi->pid;
                 best_sudo_pi = pi;
             }
-        }
-        if (strcmp(pi->comm, "aurora-fidod") == 0 || argv0_base_is(pi->argv, "aurora-fidod")) {
-            has_fidod = TRUE;
         }
     }
 
@@ -476,16 +500,8 @@ static void inspect_caller(CallerInfo *out) {
         return;
     }
 
-    if (has_fidod) {
-        out->caller_app = g_strdup("Passkey");
-        out->caller_subtitle = g_strdup("Verify passkey with Touch ID");
-        out->cancel_pid = 0;
-        g_hash_table_unref(procs);
-        return;
-    }
-
     out->caller_app = g_strdup("");
-    out->caller_subtitle = g_strdup("Touch sensor to authenticate");
+    out->caller_subtitle = g_strdup("Requester unknown");
     out->cancel_pid = 0;
     g_hash_table_unref(procs);
 }

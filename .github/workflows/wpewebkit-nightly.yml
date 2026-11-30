@@ -64,7 +64,8 @@ jobs:
           fi
 
       - name: Build on dgx-spark
-        if: steps.drv.outputs.cached != 'true'
+        # Always: instant when spark still has it, and it (re)creates the GC root. The m2air
+        # builds through spark, so spark's own store must keep WebKit even when the cache has it.
         # dgx-spark also serves inference: one job, 16 of its 20 cores.
         run: |
           set -euo pipefail

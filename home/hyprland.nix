@@ -1742,6 +1742,11 @@ in
         (mkBind "SUPER + CTRL + V" (focusCursorMonitorAndExec (builtins.toJSON clipboardCmd)))
         (mkBind "ALT + SHIFT + I" "hl.dsp.exec_cmd(${builtins.toJSON idleToggleCmd})")
         (mkBind "SUPER + SHIFT + I" "hl.dsp.exec_cmd(${builtins.toJSON idleToggleCmd})")
+        # Notifications: dismiss newest, Orb-safe clear all, keyboard nav, and history replay
+        (mkBind "ALT + BackSpace" "hl.dsp.exec_cmd(${builtins.toJSON "${omarchyShellCmd} notifications dismissOne"})")
+        (mkBind "ALT + SHIFT + BackSpace" "hl.dsp.exec_cmd(${builtins.toJSON "${omarchyShellCmd} notifications dismissAll"})")
+        (mkBind "ALT + N" "hl.dsp.exec_cmd(${builtins.toJSON "${omarchyShellCmd} notifications keyboard"})")
+        (mkBind "ALT + SHIFT + N" "hl.dsp.exec_cmd(${builtins.toJSON "${omarchyShellCmd} notifications showHistory"})")
         (mkBind "ALT + CTRL + T" (focusCursorMonitorAndExec (builtins.toJSON themePickerCmd)))
         (mkBind "ALT + SHIFT + T" ''hl.dsp.exec_cmd("${omarchnixCli} theme toggle")'')
 

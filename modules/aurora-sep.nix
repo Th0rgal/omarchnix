@@ -1230,8 +1230,7 @@ in
           # to `1.0.0-alpha.2` (`51a0d09f`, native idle pacing + `play=0` + `HoldWatch`), automatically
           # becoming a no-op once `nixos-aurora` itself ships `passthru.dualInterface = true`.
           useIdleSpeakerguardd =
-            (m2Cfg.speakerguarddIdlePacing or true)
-            && !(pkgs.speakerguardd-v2.passthru.dualInterface or false);
+            (m2Cfg.speakerguarddIdlePacing or true) && !(pkgs.speakerguardd-v2.passthru.dualInterface or false);
           sgPkg =
             if useIdleSpeakerguardd then
               pkgs.rustPlatform.buildRustPackage {

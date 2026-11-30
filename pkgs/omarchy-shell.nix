@@ -106,6 +106,10 @@ let
     builtins.readFile ./omarchy-shell/patch-orb-decision-deck.py
   );
 
+  patchNotificationsClearAllPy = pkgs.writeText "patch-omarchy-notifications-clear-all.py" (
+    builtins.readFile ./omarchy-shell/patch-notifications-clear-all.py
+  );
+
   omarchyShare =
     pkgs.runCommand "omarchy-share"
       {
@@ -466,6 +470,7 @@ let
         ${omarchyPython}/bin/python3 "${patchNotchBarPy}" "$out"
         ${omarchyPython}/bin/python3 "${patchMonitorSettingsPy}" "$out"
         ${omarchyPython}/bin/python3 "${patchOrbDecisionDeckPy}" "$out"
+        ${omarchyPython}/bin/python3 "${patchNotificationsClearAllPy}" "$out"
 
         find "$out/shell" -type f -name '*.sh' -exec chmod +x {} +
         find "$out/bin" -type f -exec chmod +x {} +

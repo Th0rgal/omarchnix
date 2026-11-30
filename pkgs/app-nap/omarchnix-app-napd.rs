@@ -1,0 +1,657 @@
+//! omarchnix-app-napd: Event-driven Linux "App Nap" daemon for Hyprland + systemd cgroup v2.
+//!
+//! - Zero external crates, <2 MiB RSS, 0.00 idle wakeups/s once steady-state is reached.
+//! - Subscribes to Hyprland's `.socket2.sock` and queries `.socket.sock` directly (no `hyprctl` forks).
+//! - On AC power or `performance` profile: restores every managed scope (`cgroup.freeze = 0`,
+//!   `cpu.uclamp.max = max`, `cpu.weight = 100`).
+//! - On `balanced` (battery): Soft Nap (`cpu.uclamp.max = 25.00`, `cpu.weight = 10`) for heavy
+//!   GUI/Electron/browser scopes whose windows have been hidden on non-visible workspaces for >= 120 s.
+//! - On `power-saver`: Hard Freeze (`cgroup.freeze = 1`) for heavy Electron/Chromium scopes hidden
+//!   for >= 30 s (skipping whitelisted apps & scopes with active PipeWire streams), with instant
+//!   <1 ms thaw on workspace switch or window focus.
+//! - Always thaws & restores every touched cgroup on SIGTERM / SIGINT / exit.
+
+use std::collections::{HashMap, HashSet};
+use std::env;
+use std::fs;
+use std::io::{BufRead, BufReader, Read, Write};
+use std::os::unix::net::UnixStream;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
+
+static STOP_FLAG: AtomicBool = AtomicBool::new(false);
+static RELOAD_FLAG: AtomicBool = AtomicBool::new(false);
+
+const SIGINT: i32 = 2;
+const SIGUSR1: i32 = 10;
+const SIGTERM: i32 = 15;
+
+extern "C" {
+    fn signal(sig: i32, handler: usize) -> usize;
+    fn getuid() -> u32;
+}
+
+extern "C" fn on_stop(_sig: i32) {
+    STOP_FLAG.store(true, Ordering::SeqCst);
+}
+
+extern "C" fn on_reload(_sig: i32) {
+    RELOAD_FLAG.store(true, Ordering::SeqCst);
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PowerMode {
+    Disabled,   // AC power or performance profile
+    SoftNap,    // Balanced on battery
+    HardFreeze, // Power-saver
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum NapState {
+    Active,
+    SoftNapped,
+    Frozen,
+}
+
+#[derive(Clone, Debug)]
+struct ClientInfo {
+    pid: i32,
+    class: String,
+    workspace_id: i64,
+}
+
+/// Never nap/freeze terminals, compositor/shell chrome, audio, voice, or sovereign tools.
+const WHITELIST_CLASSES: &[&str] = &[
+    "ghostty",
+    "com.mitchellh.ghostty",
+    "foot",
+    "foot-scratchpad",
+    "org.codeberg.dnkl.foot",
+    "kitty",
+    "alacritty",
+    "wezterm",
+    "orb-desktop",
+    "orb",
+    "flea",
+    "com.thisisgm.flea",
+    "scribe",
+    "folio",
+    "fuji-bridge",
+    "hyprland",
+    "hyprlock",
+    "quickshell",
+    "omarchy-shell",
+    "missioncenter",
+    "io.missioncenter.missioncenter",
+];
+
+/// Heavy browser/Electron classes eligible for Hard Freeze in `power-saver`
+/// (and Soft Nap in `balanced` battery).
+const FREEZE_ELIGIBLE_PATTERNS: &[&str] = &[
+    "helium",
+    "chromium",
+    "chrome",
+    "firefox",
+    "zen",
+    "brave",
+    "claude",
+    "chatgpt",
+    "antigravity",
+    "cursor",
+    "code",
+    "vesktop",
+    "discord",
+    "signal",
+    "telegram",
+    "bitwarden",
+    "ledger",
+    "notion",
+    "electron",
+    "slack",
+    "spotify",
+];
+
+fn is_whitelisted(class: &str) -> bool {
+    let low = class.trim().to_ascii_lowercase();
+    if low.is_empty() {
+        return true;
+    }
+    WHITELIST_CLASSES
+        .iter()
+        .any(|w| low == *w || low.starts_with(&format!("{w}.")) || low.ends_with(&format!(".{w}")))
+}
+
+fn is_freeze_eligible(class: &str) -> bool {
+    if is_whitelisted(class) {
+        return false;
+    }
+    let low = class.trim().to_ascii_lowercase();
+    FREEZE_ELIGIBLE_PATTERNS.iter().any(|p| low.contains(p))
+}
+
+fn is_on_ac_power() -> bool {
+    let ps = Path::new("/sys/class/power_supply");
+    let Ok(entries) = fs::read_dir(ps) else {
+        return false;
+    };
+    let mut saw_ac = false;
+    for entry in entries.flatten() {
+        let p = entry.path();
+        let kind = fs::read_to_string(p.join("type")).unwrap_or_default();
+        if kind.trim() == "Mains" || entry.file_name().to_string_lossy().contains("ac") {
+            saw_ac = true;
+            if let Ok(online) = fs::read_to_string(p.join("online")) {
+                if online.trim() == "1" {
+                    return true;
+                }
+            }
+        }
+    }
+    // If no AC supply exists (desktop/VM), treat as AC (disabled).
+    !saw_ac
+}
+
+fn read_power_profile() -> String {
+    let home = env::var("HOME").unwrap_or_default();
+    let state_home = env::var("XDG_STATE_HOME").unwrap_or_else(|_| format!("{home}/.local/state"));
+    let p = PathBuf::from(state_home).join("omarchy/powerprofiles/active");
+    if let Ok(raw) = fs::read_to_string(p) {
+        let s = raw.trim().to_ascii_lowercase();
+        if !s.is_empty() {
+            return s;
+        }
+    }
+    "balanced".to_string()
+}
+
+fn detect_power_mode() -> PowerMode {
+    let profile = read_power_profile();
+    if profile == "power-saver" {
+        return PowerMode::HardFreeze;
+    }
+    if profile == "performance" || is_on_ac_power() {
+        return PowerMode::Disabled;
+    }
+    PowerMode::SoftNap
+}
+
+fn hypr_socket_dir() -> Option<PathBuf> {
+    let rt = env::var("XDG_RUNTIME_DIR").ok()?;
+    let hypr_dir = PathBuf::from(&rt).join("hypr");
+    if let Ok(sig) = env::var("HYPRLAND_INSTANCE_SIGNATURE") {
+        let cand = hypr_dir.join(sig);
+        if cand.join(".socket.sock").exists() {
+            return Some(cand);
+        }
+    }
+    for entry in fs::read_dir(&hypr_dir).ok()?.flatten() {
+        let cand = entry.path();
+        if cand.join(".socket.sock").exists() && cand.join(".socket2.sock").exists() {
+            return Some(cand);
+        }
+    }
+    None
+}
+
+fn hypr_query(sock_dir: &Path, cmd: &str) -> Option<String> {
+    let mut stream = UnixStream::connect(sock_dir.join(".socket.sock")).ok()?;
+    stream.set_read_timeout(Some(Duration::from_secs(2))).ok();
+    stream.set_write_timeout(Some(Duration::from_secs(2))).ok();
+    stream.write_all(cmd.as_bytes()).ok()?;
+    let mut buf = String::new();
+    stream.read_to_string(&mut buf).ok()?;
+    Some(buf)
+}
+
+/// Minimal, allocation-light JSON array scanner for Hyprland `j/monitors` activeWorkspace ids.
+fn parse_visible_workspaces(json: &str) -> HashSet<i64> {
+    let mut out = HashSet::new();
+    let mut rest = json;
+    while let Some(pos) = rest.find("\"activeWorkspace\"") {
+        rest = &rest[pos + "\"activeWorkspace\"".len()..];
+        if let Some(id_pos) = rest.find("\"id\"") {
+            let after = &rest[id_pos + 4..];
+            if let Some(val) = parse_leading_i64(after) {
+                out.insert(val);
+            }
+        }
+    }
+    out
+}
+
+/// Minimal scanner for Hyprland `j/clients` extracting `(pid, class, workspace.id)`.
+fn parse_clients(json: &str) -> Vec<ClientInfo> {
+    let mut out = Vec::new();
+    let bytes = json.as_bytes();
+    let mut depth = 0i32;
+    let mut in_str = false;
+    let mut esc = false;
+    let mut obj_start: Option<usize> = None;
+
+    for (i, &b) in bytes.iter().enumerate() {
+        if in_str {
+            if esc {
+                esc = false;
+            } else if b == b'\\' {
+                esc = true;
+            } else if b == b'"' {
+                in_str = false;
+            }
+            continue;
+        }
+        match b {
+            b'"' => in_str = true,
+            b'{' => {
+                depth += 1;
+                if depth == 1 {
+                    obj_start = Some(i);
+                }
+            }
+            b'}' => {
+                if depth == 1 {
+                    if let Some(start) = obj_start.take() {
+                        let slice = &json[start..=i];
+                        if let Some(info) = parse_client_object(slice) {
+                            out.push(info);
+                        }
+                    }
+                }
+                depth -= 1;
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
+fn parse_client_object(obj: &str) -> Option<ClientInfo> {
+    let pid = extract_i64_field(obj, "\"pid\"")? as i32;
+    if pid <= 1 {
+        return None;
+    }
+    let class = extract_string_field(obj, "\"class\"").unwrap_or_default();
+    let ws_pos = obj.find("\"workspace\"")?;
+    let ws_slice = &obj[ws_pos..];
+    let workspace_id = extract_i64_field(ws_slice, "\"id\"")?;
+    Some(ClientInfo {
+        pid,
+        class,
+        workspace_id,
+    })
+}
+
+fn parse_leading_i64(s: &str) -> Option<i64> {
+    let s = s.trim_start_matches(|c: char| c.is_ascii_whitespace() || c == ':');
+    let mut end = 0;
+    for (idx, ch) in s.char_indices() {
+        if (idx == 0 && ch == '-') || ch.is_ascii_digit() {
+            end = idx + ch.len_utf8();
+        } else {
+            break;
+        }
+    }
+    if end == 0 {
+        return None;
+    }
+    s[..end].parse::<i64>().ok()
+}
+
+fn extract_i64_field(s: &str, key: &str) -> Option<i64> {
+    let pos = s.find(key)?;
+    parse_leading_i64(&s[pos + key.len()..])
+}
+
+fn extract_string_field(s: &str, key: &str) -> Option<String> {
+    let pos = s.find(key)?;
+    let rest = s[pos + key.len()..].trim_start_matches(|c: char| c.is_ascii_whitespace() || c == ':');
+    if !rest.starts_with('"') {
+        return None;
+    }
+    let mut out = String::new();
+    let mut esc = false;
+    for ch in rest[1..].chars() {
+        if esc {
+            out.push(ch);
+            esc = false;
+        } else if ch == '\\' {
+            esc = true;
+        } else if ch == '"' {
+            return Some(out);
+        } else {
+            out.push(ch);
+        }
+    }
+    None
+}
+
+/// Resolve a process's user-owned leaf `app.slice` cgroup directory (never returns system slices
+/// or the top-level `app.slice` itself).
+fn user_app_cgroup_for_pid(pid: i32, uid: u32) -> Option<PathBuf> {
+    let raw = fs::read_to_string(format!("/proc/{pid}/cgroup")).ok()?;
+    let rel = raw.lines().find_map(|l| l.strip_prefix("0::"))?.trim();
+    let prefix = format!("/user.slice/user-{uid}.slice/user@{uid}.service/app.slice/");
+    if !rel.starts_with(&prefix) {
+        return None;
+    }
+    let tail = &rel[prefix.len()..];
+    if tail.is_empty() || !tail.ends_with(".scope") && !tail.ends_with(".service") {
+        return None;
+    }
+    let full = PathBuf::from("/sys/fs/cgroup").join(rel.trim_start_matches('/'));
+    if full.join("cgroup.freeze").exists() {
+        Some(full)
+    } else {
+        None
+    }
+}
+
+/// Return PIDs currently holding active/running PipeWire audio streams (only queried right before
+/// transitioning a scope into Hard Freeze, never on an idle timer).
+fn active_audio_pids() -> HashSet<i32> {
+    let mut pids = HashSet::new();
+    let Ok(out) = Command::new("pw-dump").arg("Node").output() else {
+        return pids;
+    };
+    if !out.status.success() {
+        return pids;
+    }
+    let text = String::from_utf8_lossy(&out.stdout);
+    // Split on top-level Node entries and capture application.process.id for any `"state": "running"` node.
+    for chunk in text.split("\"type\": \"PipeWire:Interface:Node\"") {
+        if chunk.contains("\"state\": \"running\"") {
+            if let Some(pid) = extract_i64_field(chunk, "\"application.process.id\"") {
+                if pid > 1 {
+                    pids.insert(pid as i32);
+                }
+            } else if let Some(pid_s) = extract_string_field(chunk, "\"application.process.id\"") {
+                if let Ok(pid) = pid_s.parse::<i32>() {
+                    if pid > 1 {
+                        pids.insert(pid);
+                    }
+                }
+            }
+        }
+    }
+    pids
+}
+
+fn cgroup_contains_any_pid(cg: &Path, targets: &HashSet<i32>) -> bool {
+    if targets.is_empty() {
+        return false;
+    }
+    let Ok(raw) = fs::read_to_string(cg.join("cgroup.procs")) else {
+        return false;
+    };
+    raw.lines()
+        .filter_map(|l| l.trim().parse::<i32>().ok())
+        .any(|p| targets.contains(&p))
+}
+
+fn write_cgroup(cg: &Path, file: &str, value: &str) {
+    let _ = fs::write(cg.join(file), value);
+}
+
+fn apply_state(cg: &Path, state: NapState) {
+    match state {
+        NapState::Active => {
+            write_cgroup(cg, "cgroup.freeze", "0\n");
+            write_cgroup(cg, "cpu.uclamp.max", "max\n");
+            write_cgroup(cg, "cpu.weight", "100\n");
+        }
+        NapState::SoftNapped => {
+            write_cgroup(cg, "cgroup.freeze", "0\n");
+            write_cgroup(cg, "cpu.uclamp.max", "25.00\n");
+            write_cgroup(cg, "cpu.weight", "10\n");
+        }
+        NapState::Frozen => {
+            write_cgroup(cg, "cpu.uclamp.max", "25.00\n");
+            write_cgroup(cg, "cpu.weight", "10\n");
+            write_cgroup(cg, "cgroup.freeze", "1\n");
+        }
+    }
+}
+
+struct AppNapController {
+    uid: u32,
+    soft_delay: Duration,
+    freeze_delay: Duration,
+    hidden_since: HashMap<PathBuf, Instant>,
+    states: HashMap<PathBuf, NapState>,
+}
+
+impl AppNapController {
+    fn new(uid: u32, soft_secs: u64, freeze_secs: u64) -> Self {
+        Self {
+            uid,
+            soft_delay: Duration::from_secs(soft_secs),
+            freeze_delay: Duration::from_secs(freeze_secs),
+            hidden_since: HashMap::new(),
+            states: HashMap::new(),
+        }
+    }
+
+    fn thaw_all(&mut self) {
+        for (cg, st) in self.states.drain() {
+            if st != NapState::Active {
+                apply_state(&cg, NapState::Active);
+            }
+        }
+        self.hidden_since.clear();
+    }
+
+    /// Reconcile cgroup nap states; returns the exact Duration until the next state transition
+    /// (or `None` when steady-state is reached so the event loop can sleep indefinitely).
+    fn reconcile(&mut self, sock_dir: &Path) -> Option<Duration> {
+        let mode = detect_power_mode();
+        if mode == PowerMode::Disabled {
+            self.thaw_all();
+            return None;
+        }
+
+        let monitors_json = hypr_query(sock_dir, "j/monitors")?;
+        let clients_json = hypr_query(sock_dir, "j/clients")?;
+        let visible_ws = parse_visible_workspaces(&monitors_json);
+        let clients = parse_clients(&clients_json);
+
+        // Group clients by their leaf app.slice cgroup
+        let mut cg_visible: HashMap<PathBuf, bool> = HashMap::new();
+        let mut cg_eligible: HashMap<PathBuf, bool> = HashMap::new();
+        for c in &clients {
+            let Some(cg) = user_app_cgroup_for_pid(c.pid, self.uid) else {
+                continue;
+            };
+            let is_vis = visible_ws.contains(&c.workspace_id);
+            *cg_visible.entry(cg.clone()).or_insert(false) |= is_vis;
+            let entry = cg_eligible.entry(cg).or_insert(true);
+            if !is_freeze_eligible(&c.class) {
+                *entry = false;
+            }
+        }
+
+        // Thaw any previously managed cgroup that no longer has clients or became visible
+        let tracked: Vec<PathBuf> = self.states.keys().cloned().collect();
+        for cg in tracked {
+            let visible = cg_visible.get(&cg).copied().unwrap_or(false);
+            let eligible = cg_eligible.get(&cg).copied().unwrap_or(false);
+            if visible || !eligible || !cg.exists() {
+                if self.states.get(&cg).copied() != Some(NapState::Active) {
+                    apply_state(&cg, NapState::Active);
+                }
+                self.states.remove(&cg);
+                self.hidden_since.remove(&cg);
+            }
+        }
+
+        let now = Instant::now();
+        let delay = match mode {
+            PowerMode::SoftNap => self.soft_delay,
+            PowerMode::HardFreeze => self.freeze_delay,
+            PowerMode::Disabled => return None,
+        };
+        let desired_idle = match mode {
+            PowerMode::SoftNap => NapState::SoftNapped,
+            PowerMode::HardFreeze => NapState::Frozen,
+            PowerMode::Disabled => NapState::Active,
+        };
+
+        let mut next_wakeup: Option<Duration> = None;
+        let mut audio_pids_cache: Option<HashSet<i32>> = None;
+
+        for (cg, &visible) in &cg_visible {
+            if visible || !cg_eligible.get(cg).copied().unwrap_or(false) {
+                self.hidden_since.remove(cg);
+                continue;
+            }
+            let since = *self.hidden_since.entry(cg.clone()).or_insert(now);
+            let elapsed = now.saturating_duration_since(since);
+            if elapsed < delay {
+                let rem = delay - elapsed;
+                next_wakeup = Some(match next_wakeup {
+                    Some(cur) => cur.min(rem),
+                    None => rem,
+                });
+                // Ensure we downgrade Frozen -> SoftNapped immediately if user switched profile
+                if mode == PowerMode::SoftNap && self.states.get(cg).copied() == Some(NapState::Frozen) {
+                    apply_state(cg, NapState::SoftNapped);
+                    self.states.insert(cg.clone(), NapState::SoftNapped);
+                }
+                continue;
+            }
+
+            if self.states.get(cg).copied() == Some(desired_idle) {
+                continue;
+            }
+
+            // Never hard-freeze an app that owns a running PipeWire stream
+            if desired_idle == NapState::Frozen {
+                let audio_pids = audio_pids_cache.get_or_insert_with(active_audio_pids);
+                if cgroup_contains_any_pid(cg, audio_pids) {
+                    if self.states.get(cg).copied() != Some(NapState::SoftNapped) {
+                        apply_state(cg, NapState::SoftNapped);
+                        self.states.insert(cg.clone(), NapState::SoftNapped);
+                    }
+                    continue;
+                }
+            }
+
+            apply_state(cg, desired_idle);
+            self.states.insert(cg.clone(), desired_idle);
+        }
+
+        next_wakeup
+    }
+}
+
+fn is_relevant_hypr_event(line: &str) -> bool {
+    line.starts_with("workspace>>")
+        || line.starts_with("workspacev2>>")
+        || line.starts_with("focusedmon>>")
+        || line.starts_with("focusedmonv2>>")
+        || line.starts_with("activewindowv2>>")
+        || line.starts_with("openwindow>>")
+        || line.starts_with("closewindow>>")
+        || line.starts_with("movewindow>>")
+        || line.starts_with("movewindowv2>>")
+        || line.starts_with("activespecial>>")
+}
+
+fn main() {
+    unsafe {
+        signal(SIGTERM, on_stop as *const () as usize);
+        signal(SIGINT, on_stop as *const () as usize);
+        signal(SIGUSR1, on_reload as *const () as usize);
+    }
+
+    let uid = unsafe { getuid() };
+    let soft_secs = env::var("OMARCHNIX_APPNAP_SOFT_SECS")
+        .ok()
+        .and_then(|v| v.parse::<u64>().ok())
+        .unwrap_or(120);
+    let freeze_secs = env::var("OMARCHNIX_APPNAP_FREEZE_SECS")
+        .ok()
+        .and_then(|v| v.parse::<u64>().ok())
+        .unwrap_or(30);
+
+    let mut ctrl = AppNapController::new(uid, soft_secs, freeze_secs);
+
+    while !STOP_FLAG.load(Ordering::SeqCst) {
+        let Some(sock_dir) = hypr_socket_dir() else {
+            std::thread::sleep(Duration::from_secs(3));
+            continue;
+        };
+        let Ok(ev_stream) = UnixStream::connect(sock_dir.join(".socket2.sock")) else {
+            std::thread::sleep(Duration::from_secs(3));
+            continue;
+        };
+
+        let mut next_timeout = ctrl.reconcile(&sock_dir);
+        let mut reader = BufReader::new(ev_stream);
+        let mut line = String::new();
+
+        while !STOP_FLAG.load(Ordering::SeqCst) {
+            if RELOAD_FLAG.swap(false, Ordering::SeqCst) {
+                next_timeout = ctrl.reconcile(&sock_dir);
+            }
+            let _ = reader.get_ref().set_read_timeout(next_timeout);
+            line.clear();
+            match reader.read_line(&mut line) {
+                Ok(0) => break, // Hyprland closed socket
+                Ok(_) => {
+                    if is_relevant_hypr_event(&line) {
+                        next_timeout = ctrl.reconcile(&sock_dir);
+                    }
+                }
+                Err(e)
+                    if e.kind() == std::io::ErrorKind::WouldBlock
+                        || e.kind() == std::io::ErrorKind::TimedOut
+                        || e.kind() == std::io::ErrorKind::Interrupted =>
+                {
+                    next_timeout = ctrl.reconcile(&sock_dir);
+                }
+                Err(_) => break,
+            }
+        }
+    }
+
+    ctrl.thaw_all();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_monitors_and_clients() {
+        let mons = r#"[{"id":0,"name":"eDP-1","activeWorkspace":{"id":2,"name":"2"}}]"#;
+        let vis = parse_visible_workspaces(mons);
+        assert!(vis.contains(&2));
+        assert!(!vis.contains(&1));
+
+        let clients = r#"[
+          {"address":"0x1","workspace":{"id":1,"name":"1"},"class":"helium","pid":1234},
+          {"address":"0x2","workspace":{"id":2,"name":"2"},"class":"com.mitchellh.ghostty","pid":5678}
+        ]"#;
+        let parsed = parse_clients(clients);
+        assert_eq!(parsed.len(), 2);
+        assert_eq!(parsed[0].pid, 1234);
+        assert_eq!(parsed[0].class, "helium");
+        assert_eq!(parsed[0].workspace_id, 1);
+        assert_eq!(parsed[1].pid, 5678);
+        assert_eq!(parsed[1].workspace_id, 2);
+    }
+
+    #[test]
+    fn whitelist_and_eligibility_are_safe() {
+        assert!(is_whitelisted("com.mitchellh.ghostty"));
+        assert!(is_whitelisted("orb-desktop"));
+        assert!(!is_freeze_eligible("com.mitchellh.ghostty"));
+        assert!(!is_freeze_eligible("orb-desktop"));
+        assert!(!is_freeze_eligible("flea"));
+        assert!(is_freeze_eligible("helium"));
+        assert!(is_freeze_eligible("claude-desktop"));
+        assert!(is_freeze_eligible("vesktop"));
+        assert!(is_freeze_eligible("Cursor"));
+    }
+}

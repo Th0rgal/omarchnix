@@ -39,6 +39,7 @@ from cryptography.hazmat.primitives.serialization import (
 )
 
 STATE_DIR = Path("/var/lib/mac-mesh")
+AUTO_APPROVE_FILE = STATE_DIR / "auto-approve.json"
 RUN_DIR = Path("/run/mac-mesh")
 PSKS_DIR = RUN_DIR / "psks"
 LEASES_DIR = RUN_DIR / "leases"
@@ -213,16 +214,36 @@ def sign_manifest_file(manifest_unsigned: dict[str, Any], seed_file: Path, mf_pa
     )
 
 def is_lid_closed() -> bool:
-    hw_bin = "/run/current-system/sw/bin/omarchy-hw-laptop-closed"
-    if os.path.exists(hw_bin):
-        try:
-            return subprocess.run([hw_bin], timeout=2).returncode == 0
-        except Exception:
-            pass
     for lid_state in Path("/proc/acpi/button/lid").glob("*/state"):
         try:
             if "closed" in lid_state.read_text().lower():
                 return True
+            return False
+        except Exception:
+            pass
+    # Apple Silicon SMC exposes lid switch via systemd-logind LidClosed (avoid spawning
+    # a bash helper in hot paths; fall back to busctl only when ACPI lid is absent).
+    try:
+        r = subprocess.run(
+            [
+                "busctl", "get-property",
+                "org.freedesktop.login1",
+                "/org/freedesktop/login1",
+                "org.freedesktop.login1.Manager",
+                "LidClosed",
+            ],
+            capture_output=True,
+            text=True,
+            timeout=2,
+        )
+        if r.returncode == 0:
+            return r.stdout.strip() == "b true"
+    except Exception:
+        pass
+    hw_bin = "/run/current-system/sw/bin/omarchy-hw-laptop-closed"
+    if os.path.exists(hw_bin):
+        try:
+            return subprocess.run([hw_bin], timeout=2).returncode == 0
         except Exception:
             pass
     return False
@@ -402,6 +423,11 @@ class MacMeshDaemon:
         self.core_online = False
         self.core_error = ""
         self.screen_locked = False
+        self.lid_closed = False
+        self.auto_approve = False
+        self.auto_approving_ids: set[str] = set()
+        self._expiry_event: asyncio.Event | None = None
+        self._async_loop: asyncio.AbstractEventLoop | None = None
 
     def init_keys_and_interface(self) -> None:
         STATE_DIR.mkdir(parents=True, exist_ok=True)
@@ -450,6 +476,14 @@ class MacMeshDaemon:
         if not AUTH_KEYS_FILE.exists():
             atomic_write(AUTH_KEYS_FILE, b"", 0o644)
 
+        if AUTO_APPROVE_FILE.is_file():
+            try:
+                cfg = json.loads(AUTO_APPROVE_FILE.read_text(encoding="utf-8"))
+                self.auto_approve = bool(cfg.get("enabled", False))
+            except Exception:
+                self.auto_approve = False
+
+        self.lid_closed = is_lid_closed()
         self.reconcile_mac_mesh()
 
     def reconcile_mac_mesh(self) -> None:
@@ -690,7 +724,8 @@ class MacMeshDaemon:
             "core_online": self.core_online,
             "core_error": self.core_error,
             "screen_locked": self.screen_locked,
-            "lid_closed": is_lid_closed(),
+            "lid_closed": self.lid_closed,
+            "auto_approve": self.auto_approve,
             "planes": {
                 "paloma": self.mesh_plane_status("wg-leanmesh0"),
                 "personal": self.mesh_plane_status("wg-homemesh0"),
@@ -713,23 +748,72 @@ class MacMeshDaemon:
         for w in dead:
             self.subscribers.discard(w)
 
+    def _schedule_auto_approve(self, req: dict[str, Any]) -> None:
+        rid = str(req.get("id") or "")
+        if not rid or rid in self.auto_approving_ids or not self._async_loop:
+            return
+        if not self.auto_approve or self.screen_locked or self.lid_closed:
+            return
+        self.auto_approving_ids.add(rid)
+        self._async_loop.create_task(self._auto_approve_task(req))
+
+    async def _auto_approve_task(self, req: dict[str, Any]) -> None:
+        rid = str(req.get("id") or "")
+        try:
+            if not self.auto_approve or self.screen_locked or self.lid_closed:
+                return
+            req_scope = str(req.get("requested_scope") or "sandbox_ssh")
+            target = "thomas" if req_scope == "host_ssh" else "sandbox"
+            ttl = max(1, min(240, int(req.get("ttl_minutes") or 60)))
+            sess = bool(req.get("session_scoped", True))
+            await self.approve_request(rid, target, ttl, sess, auto_approved=True)
+        except Exception as exc:
+            self.core_error = f"Auto-approve failed: {str(exc)[:140]}"
+            self.broadcast_snapshot()
+        finally:
+            self.auto_approving_ids.discard(rid)
+
+    def _wake_expiry_waiter(self) -> None:
+        if self._expiry_event is not None:
+            self._expiry_event.set()
+
+    def set_auto_approve(self, enabled: bool) -> dict[str, Any]:
+        want = bool(enabled)
+        self.auto_approve = want
+        atomic_write(
+            AUTO_APPROVE_FILE,
+            (json.dumps({"enabled": want}) + "\n").encode("utf-8"),
+            0o600,
+        )
+        if want and not self.screen_locked and not self.lid_closed:
+            for r in self.requests:
+                if r.get("state") == "pending":
+                    self._schedule_auto_approve(r)
+        self.broadcast_snapshot()
+        return {"ok": True, "auto_approve": self.auto_approve}
+
     def ingest_core_requests(self, items: list[dict[str, Any]]) -> None:
         now = int(time.time())
         self.requests = items
         live_approved_ids = set()
+        can_auto = self.auto_approve and not self.screen_locked and not self.lid_closed
         for r in items:
             rid = str(r.get("id") or "")
             state = r.get("state")
-            if state == "pending" and rid and rid not in self.notified_ids:
-                self.notified_ids.add(rid)
-                label = r.get("requester_label") or r.get("mission_id") or "Orb Mission"
-                scope = r.get("requested_scope") or "sandbox_ssh"
-                reason = r.get("reason") or ""
-                send_desktop_notification(
-                    f"Mac Tether Request · {label}",
-                    f"[{scope}] {reason}",
-                    urgency="critical",
-                )
+            if state == "pending" and rid:
+                if can_auto:
+                    self.notified_ids.add(rid)
+                    self._schedule_auto_approve(r)
+                elif rid not in self.notified_ids:
+                    self.notified_ids.add(rid)
+                    label = r.get("requester_label") or r.get("mission_id") or "Orb Mission"
+                    scope = r.get("requested_scope") or "sandbox_ssh"
+                    reason = r.get("reason") or ""
+                    send_desktop_notification(
+                        f"Mac Tether Request · {label}",
+                        f"[{scope}] {reason}",
+                        urgency="critical",
+                    )
             if state == "approved" and int(r.get("expires_at") or 0) > now:
                 live_approved_ids.add(rid)
         # Reap any local lease revoked/expired on Core (e.g. mission stopped!)
@@ -740,6 +824,7 @@ class MacMeshDaemon:
                 reaped = True
         if reaped:
             self.reconcile_mac_mesh()
+            self._wake_expiry_waiter()
         self.broadcast_snapshot()
 
     async def approve_request(
@@ -748,6 +833,7 @@ class MacMeshDaemon:
         target: str,
         ttl_minutes: int,
         session_scoped: bool,
+        auto_approved: bool = False,
     ) -> dict[str, Any]:
         if not SAFE_ID_RE.match(req_id):
             raise RuntimeError("Invalid request ID")
@@ -770,9 +856,13 @@ class MacMeshDaemon:
 
         label = str(req.get("requester_label") or req.get("mission_id") or "Mission")
         summary = f"{label} · {'Host (thomas)' if eff_target == 'thomas' else ('Preview' if eff_scope == 'preview' else 'Sandbox')} · {ttl_minutes}m"
-        verified, auth_note = await asyncio.to_thread(verify_operator_presence, summary)
-        if not verified:
-            raise RuntimeError(auth_note)
+        if auto_approved:
+            if self.screen_locked or self.lid_closed:
+                raise RuntimeError("Auto-approve paused while locked or lid closed")
+        else:
+            verified, auth_note = await asyncio.to_thread(verify_operator_presence, summary)
+            if not verified:
+                raise RuntimeError(auth_note)
 
         psk_b64 = base64.b64encode(os.urandom(32)).decode("ascii")
         agent_kem = str(req.get("agent_kem_pubkey") or "").strip()
@@ -831,7 +921,15 @@ class MacMeshDaemon:
             "mac_ports": tether.get("mac_ports") or req.get("mac_ports") or [],
         }
         await asyncio.to_thread(self.reconcile_mac_mesh)
+        self._wake_expiry_waiter()
         await self.sync_preview_forwarders(req_id)
+
+        if auto_approved:
+            send_desktop_notification(
+                f"Mac Tether Auto-Approved · {label}",
+                f"[{eff_scope}] {ttl_minutes}m · {str(req.get('reason') or '')[:120]}",
+                urgency="low",
+            )
 
         # Kick a WireGuard handshake packet toward the relay so NAT mappings warm immediately
         if relay_ep and ":" in relay_ep:
@@ -958,12 +1056,20 @@ class MacMeshDaemon:
                 res = await self.revoke_request(str(cmd.get("id") or ""))
             elif op == "revoke_all":
                 res = await self.revoke_all()
+            elif op == "set_auto_approve":
+                res = self.set_auto_approve(bool(cmd.get("enabled", False)))
+            elif op == "toggle_auto_approve":
+                res = self.set_auto_approve(not self.auto_approve)
             elif op == "lock_event":
                 self.screen_locked = True
                 n = await self.revoke_ssh_leases_on_lock(str(cmd.get("trigger") or "screen lock"))
                 res = {"ok": True, "revoked_ssh_leases": n}
             elif op == "unlock_event":
                 self.screen_locked = False
+                if self.auto_approve and not self.lid_closed:
+                    for r in self.requests:
+                        if r.get("state") == "pending":
+                            self._schedule_auto_approve(r)
                 self.broadcast_snapshot()
                 res = {"ok": True}
             else:
@@ -1005,55 +1111,118 @@ class MacMeshDaemon:
                 self.broadcast_snapshot()
                 await asyncio.sleep(5.0)
 
-    async def watchdog_loop(self) -> None:
-        last_lid = False
-        last_locked = False
+    def _query_logind_locked(self) -> bool:
+        try:
+            lg = subprocess.run(
+                ["loginctl", "list-sessions", "--no-legend"],
+                capture_output=True,
+                text=True,
+                timeout=2,
+            )
+            for ln in lg.stdout.splitlines():
+                parts = ln.split()
+                if len(parts) >= 3 and parts[2] == DESKTOP_USER:
+                    pr = subprocess.run(
+                        ["loginctl", "show-session", parts[0], "-p", "LockedHint", "--value"],
+                        capture_output=True,
+                        text=True,
+                        timeout=2,
+                    )
+                    if pr.stdout.strip() == "yes":
+                        return True
+        except Exception:
+            pass
+        return False
+
+    async def _recheck_lock_and_lid(self, trigger: str = "logind event") -> None:
+        lid_now = await asyncio.to_thread(is_lid_closed)
+        locked_now = await asyncio.to_thread(self._query_logind_locked)
+        changed = (lid_now != self.lid_closed) or (locked_now != self.screen_locked)
+        was_lid = self.lid_closed
+        was_locked = self.screen_locked
+        self.lid_closed = lid_now
+        self.screen_locked = locked_now
+        if lid_now and not was_lid:
+            await self.revoke_ssh_leases_on_lock("lid close")
+        elif locked_now and not was_locked:
+            await self.revoke_ssh_leases_on_lock(trigger)
+        elif changed:
+            if not locked_now and not lid_now and self.auto_approve:
+                for r in self.requests:
+                    if r.get("state") == "pending":
+                        self._schedule_auto_approve(r)
+            self.broadcast_snapshot()
+
+    async def login1_monitor_loop(self) -> None:
+        """Event-driven systemd-logind monitor (0 idle wakeups/s, replaces 2s pgrep/loginctl fork loop)."""
+        await self._recheck_lock_and_lid("startup")
         while True:
-            await asyncio.sleep(2.0)
+            proc: asyncio.subprocess.Process | None = None
+            try:
+                proc = await asyncio.create_subprocess_exec(
+                    "busctl",
+                    "monitor",
+                    "--system",
+                    "--match",
+                    "type='signal',interface='org.freedesktop.DBus.Properties',member='PropertiesChanged',path='/org/freedesktop/login1'",
+                    "--match",
+                    "type='signal',interface='org.freedesktop.login1.Manager',member='PrepareForSleep'",
+                    "--match",
+                    "type='signal',interface='org.freedesktop.DBus.Properties',member='PropertiesChanged',arg0='org.freedesktop.login1.Session'",
+                    stdout=asyncio.subprocess.PIPE,
+                    stderr=asyncio.subprocess.DEVNULL,
+                )
+                assert proc.stdout is not None
+                last_recheck = 0.0
+                while True:
+                    line_b = await proc.stdout.readline()
+                    if not line_b:
+                        break
+                    ln = line_b.decode("utf-8", errors="ignore")
+                    if "PrepareForSleep" in ln:
+                        await self.revoke_ssh_leases_on_lock("system sleep")
+                    elif "LidClosed" in ln or "LockedHint" in ln:
+                        now_m = time.monotonic()
+                        if now_m - last_recheck >= 0.15:
+                            last_recheck = now_m
+                            await self._recheck_lock_and_lid("logind signal")
+            except Exception:
+                pass
+            finally:
+                if proc is not None and proc.returncode is None:
+                    try:
+                        proc.terminate()
+                        await asyncio.wait_for(proc.wait(), timeout=2.0)
+                    except Exception:
+                        pass
+            # Slow backstop only if busctl monitor is unavailable/restarting
+            await asyncio.sleep(30.0)
+            await self._recheck_lock_and_lid("fallback poll")
+
+    async def lease_expiry_loop(self) -> None:
+        """Sleep until the exact next active lease expiration (0 wakeups/s when idle)."""
+        assert self._expiry_event is not None
+        while True:
+            self._expiry_event.clear()
             now = int(time.time())
             expired = [lid for lid, m in self.active_leases.items() if int(m["expires_at"]) <= now]
             if expired:
                 await asyncio.to_thread(self.reconcile_mac_mesh)
                 self.broadcast_snapshot()
-
-            lid_now = is_lid_closed()
-            if lid_now and not last_lid:
-                await self.revoke_ssh_leases_on_lock("lid close")
-            last_lid = lid_now
-
-            # Check systemd-logind LockedHint + hyprlock process
-            locked_now = False
+                continue
+            if not self.active_leases:
+                await self._expiry_event.wait()
+                continue
+            next_exp = min(int(m["expires_at"]) for m in self.active_leases.values())
+            delay = max(0.5, float(next_exp - now) + 0.5)
             try:
-                if subprocess.run(["pgrep", "-x", "hyprlock"], capture_output=True).returncode == 0:
-                    locked_now = True
-                else:
-                    lg = subprocess.run(
-                        ["loginctl", "list-sessions", "--no-legend"],
-                        capture_output=True,
-                        text=True,
-                        timeout=2,
-                    )
-                    for ln in lg.stdout.splitlines():
-                        parts = ln.split()
-                        if len(parts) >= 3 and parts[2] == DESKTOP_USER:
-                            pr = subprocess.run(
-                                ["loginctl", "show-session", parts[0], "-p", "LockedHint", "--value"],
-                                capture_output=True,
-                                text=True,
-                                timeout=2,
-                            )
-                            if pr.stdout.strip() == "yes":
-                                locked_now = True
-            except Exception:
+                await asyncio.wait_for(self._expiry_event.wait(), timeout=delay)
+            except asyncio.TimeoutError:
                 pass
 
-            self.screen_locked = locked_now
-            if locked_now and not last_locked:
-                await self.revoke_ssh_leases_on_lock("screen lock")
-            last_locked = locked_now
-            self.broadcast_snapshot()
-
     async def run(self) -> None:
+        self._async_loop = asyncio.get_running_loop()
+        self._expiry_event = asyncio.Event()
         self.init_keys_and_interface()
         if UI_SOCK_PATH.exists():
             UI_SOCK_PATH.unlink()
@@ -1062,7 +1231,8 @@ class MacMeshDaemon:
         await asyncio.gather(
             server.serve_forever(),
             self.core_poll_loop(),
-            self.watchdog_loop(),
+            self.login1_monitor_loop(),
+            self.lease_expiry_loop(),
         )
 
 def main() -> None:

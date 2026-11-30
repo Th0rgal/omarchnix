@@ -59,6 +59,9 @@ let
     "--sync-interval-minutes"
     (toString oCfg.syncIntervalMinutes)
   ]
+  ++ lib.optionals oCfg.disconnectIdle [
+    "--disconnect-idle"
+  ]
   ++ lib.optionals (oCfg.address != null) [
     "--address"
     oCfg.address
@@ -106,8 +109,14 @@ in
 
     syncIntervalMinutes = lib.mkOption {
       type = lib.types.ints.unsigned;
-      default = 15;
+      default = 30;
       description = "Periodic background BLE sync interval in minutes (0 disables automatic sync).";
+    };
+
+    disconnectIdle = lib.mkOption {
+      type = lib.types.bool;
+      default = true;
+      description = "Disconnect the BLE GATT link after each sync when Gesture Mode is OFF to avoid continuous Bluetooth radio wakeups.";
     };
 
     barSection = lib.mkOption {

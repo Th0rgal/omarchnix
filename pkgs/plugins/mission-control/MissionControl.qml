@@ -216,11 +216,16 @@ Item {
   function switchWorkspaceAndDismiss(workspace, sameWorkspace, monitorName) {
     root.activatingAddress = ""
     if (!sameWorkspace) {
-      // Snap the Space underneath without a horizontal slide so Mission Control
-      // zooms straight into the chosen Space, then re-enable slide animation.
+      // Release WlrKeyboardFocus.Exclusive first so Hyprland's layer focus-restore
+      // runs before we switch Spaces instead of yanking focus back to the pre-overlay
+      // window's Space afterward. Keep workspace slide animation disabled across the
+      // deferred switch so Mission Control zooms straight into the chosen Space.
       Hyprland.dispatch('function() hl.animation({ leaf = "workspaces", enabled = false }) end')
-      root.focusWorkspace(String(workspace), String(monitorName || ""))
+      root.pendingFocusKind = "workspace"
+      root.pendingFocusTarget = String(workspace)
+      root.pendingFocusMonitor = String(monitorName || "")
       root.dismiss()
+      pendingFocusTimer.restart()
       restoreWsAnimTimer.restart()
     } else {
       root.dismiss()
@@ -229,7 +234,7 @@ Item {
 
   Timer {
     id: restoreWsAnimTimer
-    interval: 120
+    interval: 160
     onTriggered: {
       Hyprland.dispatch('function() hl.animation({ leaf = "workspaces", enabled = true, speed = 3, bezier = "easeOutQuint", style = "slide" }) end')
     }

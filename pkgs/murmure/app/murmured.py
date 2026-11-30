@@ -1058,19 +1058,61 @@ class EvdevHotkeyMonitor:
             out |= s
         return out
 
+    def _init_inotify_input(self) -> Optional[int]:
+        """Watch /dev/input for hotplugged keyboards so the evdev loop can block with
+        infinite timeout (0 idle wakeups/s instead of polling every 300 ms)."""
+        try:
+            import ctypes
+            libc = ctypes.CDLL("libc.so.6", use_errno=True)
+            IN_NONBLOCK = 0x800
+            IN_CLOEXEC = 0x80000
+            IN_CREATE = 0x00000100
+            IN_ATTRIB = 0x00000004
+            IN_MOVED_TO = 0x00000080
+            ifd = libc.inotify_init1(IN_NONBLOCK | IN_CLOEXEC)
+            if ifd < 0:
+                return None
+            wd = libc.inotify_add_watch(ifd, b"/dev/input", IN_CREATE | IN_ATTRIB | IN_MOVED_TO)
+            if wd < 0:
+                os.close(ifd)
+                return None
+            return int(ifd)
+        except Exception:
+            return None
+
     def _loop(self) -> None:
         poller = select.poll()
-        last_scan = 0.0
         ev_size = INPUT_EVENT_STRUCT.size
+        inotify_fd = self._init_inotify_input()
+        if inotify_fd is not None:
+            poller.register(inotify_fd, select.POLLIN)
+        self._scan_devices(poller)
+        last_scan = time.monotonic()
 
         while not self._stop.is_set():
-            now = time.monotonic()
-            if now - last_scan >= 3.0:
-                self._scan_devices(poller)
-                last_scan = now
+            # With inotify active, block up to 60s (just to observe self._stop if set externally);
+            # otherwise fall back to 3s polling.
+            poll_ms = 60000 if inotify_fd is not None else 3000
+            if inotify_fd is None:
+                now = time.monotonic()
+                if now - last_scan >= 3.0:
+                    self._scan_devices(poller)
+                    last_scan = now
 
-            events = poller.poll(300)
+            events = poller.poll(poll_ms)
             for fd, mask in events:
+                if inotify_fd is not None and fd == inotify_fd:
+                    try:
+                        while True:
+                            chunk = os.read(inotify_fd, 4096)
+                            if not chunk:
+                                break
+                    except BlockingIOError:
+                        pass
+                    except OSError:
+                        pass
+                    self._scan_devices(poller)
+                    continue
                 if mask & (select.POLLERR | select.POLLHUP | select.POLLNVAL):
                     poller.unregister(fd)
                     self._fds.pop(fd, None)
@@ -1091,6 +1133,11 @@ class EvdevHotkeyMonitor:
                         continue
                     self._handle_key_event(fd, code, value)
 
+        if inotify_fd is not None:
+            try:
+                os.close(inotify_fd)
+            except OSError:
+                pass
         for fd in list(self._fds):
             try:
                 os.close(fd)

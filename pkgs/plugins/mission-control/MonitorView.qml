@@ -757,7 +757,7 @@ PanelWindow {
   onActiveSpaceIdNowChanged: {
     var prev = lastObservedSpaceId
     lastObservedSpaceId = activeSpaceIdNow
-    if (controller.mapped && prev > 0 && activeSpaceIdNow > 0 && prev !== activeSpaceIdNow && !spaceReordering) {
+    if (controller.mapped && controller.opened && prev > 0 && activeSpaceIdNow > 0 && prev !== activeSpaceIdNow && !spaceReordering) {
       var dir = activeSpaceIdNow > prev ? 1 : -1
       spaceSlideAnim.stop()
       windowsContainer.x = dir * 76

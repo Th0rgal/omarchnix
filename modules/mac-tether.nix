@@ -475,6 +475,19 @@ let
           send_once({"op": "revoke", "id": args[1]})
       elif cmd == "revoke-all":
           send_once({"op": "revoke_all"})
+      elif cmd == "auto-approve":
+          sub = args[1].lower() if len(args) > 1 else "toggle"
+          if sub in ("on", "true", "1", "enable"):
+              send_once({"op": "set_auto_approve", "enabled": True})
+          elif sub in ("off", "false", "0", "disable"):
+              send_once({"op": "set_auto_approve", "enabled": False})
+          elif sub == "toggle":
+              send_once({"op": "toggle_auto_approve"})
+          elif sub == "status":
+              send_once({"op": "status"})
+          else:
+              sys.stderr.write("Usage: mac-meshctl auto-approve [on|off|toggle|status]\n")
+              sys.exit(2)
       elif cmd == "lock-event":
           send_once({"op": "lock_event", "trigger": args[1] if len(args) > 1 else "screen lock"})
       elif cmd == "unlock-event":
@@ -694,6 +707,10 @@ in
         ExecStopPost = "${pkgs.bash}/bin/bash -c '${pkgs.nftables}/bin/nft delete table inet mac_mesh 2>/dev/null || true; ${pkgs.iproute2}/bin/ip link del dev wg-macmesh0 2>/dev/null || true'";
         Restart = "always";
         RestartSec = "2s";
+        TimerSlackNSec = "50ms";
+      }
+      // lib.optionalAttrs (config.omarchnix.hardware.m2air.efficiencyCoreSteering or false) {
+        CPUAffinity = "0-3";
       };
     };
 

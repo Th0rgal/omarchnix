@@ -404,12 +404,18 @@ in
         SuspendState = "freeze";
       };
 
-      # Use the Timer Events Oriented (`teo`) cpuidle governor on Apple Silicon's
-      # tickless asymmetric clusters so Blizzard E-cores reliably enter `CPU PD`
-      # (10 ms residency) between PipeWire/timer wakeups instead of `menu` falling
-      # back to shallow `WFI`.
+      # Apple Silicon M2 (T8112) power & idle kernel tuning:
+      # - `cpuidle.governor=teo`: Blizzard E-cores reliably enter `CPU PD` (10 ms residency).
+      # - `rcutree.enable_rcu_lazy=1`: batches RCU callbacks over seconds to cut idle wakeups.
+      # - `workqueue.power_efficient=1`: packs unbound workqueues onto active E-cores.
+      # - `pcie_aspm.policy=powersupersave`: enables PCIe L1.1/L1.2 substates (BCM4387 Wi-Fi).
+      # - `nohz_full=4-7`: suppresses 1000 Hz scheduler ticks on single-task Avalanche P-cores.
       boot.kernelParams = [
         "cpuidle.governor=teo"
+        "rcutree.enable_rcu_lazy=1"
+        "workqueue.power_efficient=1"
+        "pcie_aspm.policy=powersupersave"
+        "nohz_full=4-7"
       ]
       ++ lib.optional cfg.showNotch "appledrm.show_notch=1";
 
@@ -433,17 +439,21 @@ in
 
       systemd.services.avahi-daemon.serviceConfig = lib.optionalAttrs cfg.efficiencyCoreSteering {
         CPUAffinity = "0-3";
+        TimerSlackNSec = "50ms";
       };
       systemd.services.upower.serviceConfig = lib.optionalAttrs cfg.efficiencyCoreSteering {
         CPUAffinity = "0-3";
+        TimerSlackNSec = "50ms";
       };
       systemd.services.bluetooth.serviceConfig = lib.optionalAttrs cfg.efficiencyCoreSteering {
         CPUAffinity = "0-3";
+        TimerSlackNSec = "50ms";
       };
       systemd.services.power-profiles-daemon.serviceConfig =
         lib.optionalAttrs cfg.efficiencyCoreSteering
           {
             CPUAffinity = "0-3";
+            TimerSlackNSec = "50ms";
           };
       systemd.services."container@".serviceConfig = lib.optionalAttrs cfg.efficiencyCoreSteering {
         CPUAffinity = "0-3";
@@ -465,9 +475,30 @@ in
             "kdeconnectd"
             "kdeconnect-indicator"
             "opencode"
+            "ourad"
+            "omarchy-shell"
+            "omarchy-orb-agent-sync"
+            "smartconnectd"
+            "rencal-notifierd"
           ]
-          (_: {
-            serviceConfig.CPUAffinity = "0-3";
+          (name: {
+            serviceConfig = {
+              CPUAffinity = "0-3";
+            }
+            //
+              lib.optionalAttrs
+                (
+                  !(builtins.elem name [
+                    "pipewire"
+                    "pipewire-pulse"
+                    "wireplumber"
+                    "speakerguardd-v2-session"
+                    "omarchy-shell"
+                  ])
+                )
+                {
+                  TimerSlackNSec = "50ms";
+                };
           })
       );
 
@@ -507,6 +538,10 @@ in
         "vm.page-cluster" = lib.mkDefault 0;
         "vm.watermark_boost_factor" = lib.mkDefault 0;
         "vm.watermark_scale_factor" = lib.mkDefault 125;
+        # Coalesce background ext4/NVMe dirty page writebacks (15s instead of 5s)
+        # to reduce periodic ANS2 NVMe + E-core wakeups at idle.
+        "vm.dirty_writeback_centisecs" = lib.mkDefault 1500;
+        "vm.dirty_expire_centisecs" = lib.mkDefault 3000;
       };
 
       environment.sessionVariables = {
@@ -550,6 +585,10 @@ in
         "z /sys/devices/system/cpu/cpufreq/policy0/scaling_max_freq 0664 root wheel - -"
         "z /sys/devices/system/cpu/cpufreq/policy4/scaling_max_freq 0664 root wheel - -"
         "z /sys/devices/system/cpu/cpufreq/boost 0664 root wheel - -"
+        "z /sys/devices/system/cpu/cpu4/online 0664 root wheel - -"
+        "z /sys/devices/system/cpu/cpu5/online 0664 root wheel - -"
+        "z /sys/devices/system/cpu/cpu6/online 0664 root wheel - -"
+        "z /sys/devices/system/cpu/cpu7/online 0664 root wheel - -"
         "z /sys/fs/cgroup/system.slice/nix-daemon.service/cpu.uclamp.max 0664 root wheel - -"
       ]
       ++ lib.optional (
@@ -559,7 +598,10 @@ in
       services.udev.extraRules = ''
         SUBSYSTEM=="power_supply", KERNEL=="macsmc-battery", RUN+="${pkgs.coreutils}/bin/chgrp wheel /sys%p/charge_control_end_threshold /sys%p/charge_control_start_threshold", RUN+="${pkgs.coreutils}/bin/chmod 0664 /sys%p/charge_control_end_threshold /sys%p/charge_control_start_threshold"
         SUBSYSTEM=="leds", KERNEL=="*kbd_backlight*", RUN+="${pkgs.coreutils}/bin/chgrp wheel /sys%p/brightness", RUN+="${pkgs.coreutils}/bin/chmod 0664 /sys%p/brightness"
-        SUBSYSTEM=="cpu", KERNEL=="cpu0|cpu4", RUN+="${pkgs.runtimeShell} -c '${pkgs.coreutils}/bin/chgrp wheel /sys/devices/system/cpu/cpufreq/policy*/scaling_max_freq /sys/devices/system/cpu/cpufreq/boost 2>/dev/null || true; ${pkgs.coreutils}/bin/chmod 0664 /sys/devices/system/cpu/cpufreq/policy*/scaling_max_freq /sys/devices/system/cpu/cpufreq/boost 2>/dev/null || true'"
+        SUBSYSTEM=="cpu", KERNEL=="cpu0|cpu4|cpu5|cpu6|cpu7", RUN+="${pkgs.runtimeShell} -c '${pkgs.coreutils}/bin/chgrp wheel /sys/devices/system/cpu/cpufreq/policy*/scaling_max_freq /sys/devices/system/cpu/cpufreq/boost /sys/devices/system/cpu/cpu[4-7]/online 2>/dev/null || true; ${pkgs.coreutils}/bin/chmod 0664 /sys/devices/system/cpu/cpufreq/policy*/scaling_max_freq /sys/devices/system/cpu/cpufreq/boost /sys/devices/system/cpu/cpu[4-7]/online 2>/dev/null || true'"
+        # Enable PCIe/USB/GPU Runtime PM autosuspend on Apple Silicon M2 (T8112)
+        ACTION=="add", SUBSYSTEM=="pci", TEST=="power/control", ATTR{power/control}="auto"
+        ACTION=="add", SUBSYSTEM=="platform", DRIVER=="asahi", TEST=="power/autosuspend_delay_ms", ATTR{power/autosuspend_delay_ms}="200", RUN+="${pkgs.coreutils}/bin/chgrp wheel /sys%p/power/autosuspend_delay_ms", RUN+="${pkgs.coreutils}/bin/chmod 0664 /sys%p/power/autosuspend_delay_ms"
         # Bypass mq-deadline software spinlocks on Apple ANS2 NVMe hardware queues.
         ACTION=="add|change", SUBSYSTEM=="block", KERNEL=="nvme[0-9]*n[0-9]*", ATTR{queue/scheduler}="none"
         # Hide internal Apple Silicon iBoot, RecoveryOS, and SEP-encrypted APFS container partitions from desktop volume managers.

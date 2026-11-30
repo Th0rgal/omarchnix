@@ -66,18 +66,19 @@ Item {
   }
 
   Timer {
-    interval: 30000
+    interval: 120000
     repeat: true
     running: root.configured
     triggeredOnStart: true
     onTriggered: root.refresh()
   }
 
-  // Countdown ticks only while something is shown.
+  // Adaptive countdown: 1s only in the final 2 minutes; 60s otherwise (formatCountdown hides seconds >60s).
   Timer {
-    interval: 1000
+    interval: (root.minRemainingSeconds >= 0 && root.minRemainingSeconds <= 120) ? 1000 : 60000
     repeat: true
     running: root.hasActive
+    triggeredOnStart: true
     onTriggered: root.nowSec = Math.floor(Date.now() / 1000)
   }
 

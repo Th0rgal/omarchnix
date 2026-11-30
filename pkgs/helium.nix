@@ -148,12 +148,12 @@ let
     if hardwareVideoDecode then
       [
         "--enable-zero-copy"
-        "--enable-features=AcceleratedVideoDecodeLinuxGL,AcceleratedVideoEncoder,TouchpadOverscrollHistoryNavigation,OverlayScrollbar"
+        "--enable-features=AcceleratedVideoDecodeLinuxGL,AcceleratedVideoEncoder,TouchpadOverscrollHistoryNavigation,OverlayScrollbar,IntensiveWakeUpThrottling,ThrottleUnimportantFrameTimers"
       ]
     else
       [
         "--disable-accelerated-video-decode"
-        "--enable-features=TouchpadOverscrollHistoryNavigation,OverlayScrollbar"
+        "--enable-features=TouchpadOverscrollHistoryNavigation,OverlayScrollbar,IntensiveWakeUpThrottling,ThrottleUnimportantFrameTimers"
       ];
 
   widevineBootstrap = lib.optionalString (widevineCdm != null) ''

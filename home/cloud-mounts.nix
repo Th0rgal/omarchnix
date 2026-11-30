@@ -28,10 +28,14 @@ let
       label = "Google Drive";
       description = "Google Drive";
       mountPoint = "${cfg.baseDir}/Google";
-      # Google Drive polls its `changes` delta feed every minute, invalidating
-      # modified directories automatically even with a 24h local dir cache.
+      # Google Drive delta feed: poll every 5m instead of rclone's 1m default to
+      # avoid waking Wi-Fi BCM4387 + TLS every 60s while idle on battery.
       dirCacheTime = "24h";
-      extraArgs = lib.optionals (cfg.googleDocsExportFormats != "") [
+      extraArgs = [
+        "--poll-interval"
+        "5m"
+      ]
+      ++ lib.optionals (cfg.googleDocsExportFormats != "") [
         "--drive-export-formats"
         cfg.googleDocsExportFormats
       ];
@@ -351,7 +355,8 @@ in
       # across overnight idle and laptop sleep/wake cycles.
       rclone-keepwarm = {
         Unit = {
-          Description = "Keep iCloud Drive & Google Drive root VFS directory caches warm";
+          Description = "Keep iCloud Drive & Google Drive root VFS directory caches warm (AC power only)";
+          ConditionACPower = true;
           After = [
             "rclone-apple.service"
             "rclone-google.service"

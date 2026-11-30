@@ -254,6 +254,7 @@ in
       Timer = {
         OnBootSec = "15s";
         OnUnitActiveSec = cfg.agents.orbSync.pollInterval;
+        AccuracySec = "1m";
         Persistent = false;
       };
       Install = {

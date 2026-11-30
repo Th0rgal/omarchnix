@@ -702,19 +702,46 @@ in
           serviceConfig = {
             Type = "oneshot";
             ExecStart = "${syncScript}/bin/lean-mesh-${name}-sync roam";
+            TimerSlackNSec = "50ms";
+          }
+          // lib.optionalAttrs (config.omarchnix.hardware.m2air.efficiencyCoreSteering or false) {
+            CPUAffinity = "0-3";
           };
         }
       ) (lib.filterAttrs (_: inst: inst.roamingPeers != [ ]) enabledInstances));
 
+    # Trigger roaming reconciliation immediately on real NetworkManager link/route changes
+    # instead of waking the CPU every 15 seconds when the network is stationary.
+    networking.networkmanager.dispatcherScripts = lib.mkIf (
+      (lib.filterAttrs (_: inst: inst.roamingPeers != [ ]) enabledInstances) != { }
+    ) [
+      {
+        type = "basic";
+        source = pkgs.writeShellScript "90-lean-mesh-roam-dispatch" ''
+          action="''${2:-}"
+          case "$action" in
+            up|down|dhcp4-change|dhcp6-change|connectivity-change)
+              ${lib.concatStringsSep "\n" (
+                lib.mapAttrsToList (
+                  name: _inst:
+                  "${pkgs.systemd}/bin/systemctl start --no-block lean-mesh-${name}-roam.service >/dev/null 2>&1 || true"
+                ) (lib.filterAttrs (_: inst: inst.roamingPeers != [ ]) enabledInstances)
+              )}
+              ;;
+          esac
+        '';
+      }
+    ];
+
     systemd.timers = lib.mapAttrs' (
       name: _inst:
       lib.nameValuePair "lean-mesh-${name}-roam" {
-        description = "Periodic roaming endpoint check for Lean-Mesh (${name})";
+        description = "Fallback periodic roaming check for Lean-Mesh (${name})";
         wantedBy = [ "timers.target" ];
         timerConfig = {
-          OnBootSec = "15s";
-          OnUnitActiveSec = "15s";
-          AccuracySec = "3s";
+          OnBootSec = "30s";
+          OnUnitActiveSec = "5m";
+          AccuracySec = "30s";
         };
       }
     ) (lib.filterAttrs (_: inst: inst.roamingPeers != [ ]) enabledInstances);

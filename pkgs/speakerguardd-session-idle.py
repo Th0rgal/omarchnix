@@ -42,10 +42,24 @@ def _load_upstream(path: str):
     return mod
 
 
+def _upstream_has_native_idle(path: str) -> bool:
+    """Detect speakerguardd-v2 >= 1.0.0-alpha.2 native idle pacing (`play=0` + `HoldWatch`),
+    which stops the protect stage (0 Hz dummy beat) and lets the supervisor enter 250ms/1s
+    idle pacing automatically without a wrapper."""
+    try:
+        with open(path, encoding="utf-8", errors="ignore") as fh:
+            text = fh.read()
+        return "class HoldWatch" in text and "def play_report" in text
+    except OSError:
+        return False
+
+
 def main() -> None:
     if len(sys.argv) < 3 or sys.argv[1] != "--upstream":
         raise SystemExit("usage: speakerguardd-session-idle --upstream <path> --machine <m> [--selfcheck <path>]")
     upstream_path = sys.argv[2]
+    if _upstream_has_native_idle(upstream_path):
+        os.execv(sys.executable, [sys.executable, "-I", upstream_path, *sys.argv[3:]])
     sys.argv = [sys.argv[0], *sys.argv[3:]]
 
     sgv2 = _load_upstream(upstream_path)

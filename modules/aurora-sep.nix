@@ -520,6 +520,17 @@ in
     };
   };
 
+  options.omarchnix.hardware.m2air.speakerguarddIdlePacing = lib.mkOption {
+    type = lib.types.bool;
+    default = true;
+    description = ''
+      Upgrade `speakerguardd-v2` to `1.0.0-alpha.2` (`51a0d09f`, idle pacing `pace.rs` +
+      `play=0` + `HoldWatch`) when pinned `nixos-aurora` ships `1.0.0-alpha.1`. Drops
+      idle supervisor wakeups from ~2,000/s to ~4/s and stops the 93.75 Hz PipeWire
+      `RawSpeakers` dummy-driver beat while silent so Blizzard E-cores enter `CPU PD`.
+    '';
+  };
+
   options.omarchnix.hardware.m2air.ane = {
     enable = lib.mkOption {
       type = lib.types.bool;
@@ -1179,6 +1190,105 @@ in
         };
       }
     ))
+
+    # Upgrade `speakerguardd-v2` from `1.0.0-alpha.1` (2,000 wakeups/s + 93.75 Hz dummy beat)
+    # to `1.0.0-alpha.2` (`51a0d09f`, native idle pacing + `play=0` + `HoldWatch`), automatically
+    # becoming a no-op once `nixos-aurora` itself ships `passthru.dualInterface = true`.
+    (lib.mkIf (cfg.enable && (m2Cfg.speakerguarddIdlePacing or true)) {
+      nixpkgs.overlays = lib.mkAfter [
+        (final: prev:
+          lib.optionalAttrs
+            ((prev ? speakerguardd-v2) && !(prev.speakerguardd-v2.passthru.dualInterface or false))
+            {
+              speakerguardd-v2 =
+                let
+                  crates = [
+                    "-p"
+                    "sgv2-core"
+                    "-p"
+                    "sgv2-lv2"
+                    "-p"
+                    "sgv2-supervisor"
+                    "-p"
+                    "aurora-speaker-tuning"
+                  ];
+                  units = [
+                    "speakerguardd.service"
+                    "speakerguardd-provision.service"
+                    "speakerguardd-selfcheck.service"
+                    "speakerguardd-switchtest.service"
+                    "speakerguardd-seat.service"
+                    "speakerguardd-seat.path"
+                    "speakerguardd-sleep.service"
+                  ];
+                  userUnits = [
+                    "speakerguardd-session.service"
+                    "speakerguardd-graph.service"
+                  ];
+                in
+                final.rustPlatform.buildRustPackage {
+                  pname = "speakerguardd-v2";
+                  version = "1.0.0-alpha.2";
+                  src = final.fetchurl {
+                    name = "speakerguardd-v2-51a0d09f4b5b3499b3f91725df5fcfbafab933d4.tar.gz";
+                    url = "https://codeload.github.com/aurora-silicon/speakerguardd/tar.gz/51a0d09f4b5b3499b3f91725df5fcfbafab933d4";
+                    hash = "sha256-s3ecRp28w74W49d2Ooy45AwCz9mbzQFCtOSbbSTRXfo=";
+                  };
+                  cargoLock.lockFile = ../pkgs/speakerguardd-v2-idle.Cargo.lock;
+                  cargoBuildFlags = crates;
+                  cargoTestFlags = crates;
+                  doCheck = true;
+                  passthru.dualInterface = true;
+                  buildInputs = [ final.python3 ];
+                  nativeCheckInputs = [ final.python3 ];
+                  postCheck = ''
+                    python3 -I packaging/session/test_provision.py
+                    python3 -I packaging/session/test_wiring.py
+                    python3 -I packaging/session/test_verify.py
+                    python3 -I packaging/session/test_session.py
+                  '';
+                  postInstall = ''
+                    lx=$out/libexec/speakerguardd-v2
+                    mkdir -p $lx $out/lib/lv2/sgv2.lv2 $out/lib/systemd/system $out/lib/systemd/user
+                    mv $out/bin/speakerguardd $lx/speakerguardd
+                    mv $out/lib/libsgv2_lv2.so $out/lib/lv2/sgv2.lv2/libsgv2_lv2.so
+                    rm -f $out/lib/*.rlib $out/lib/*.a
+                    cp crates/sgv2-lv2/lv2/sgv2.lv2/*.ttl $out/lib/lv2/sgv2.lv2/
+                    for f in speakerguardd-provision speakerguardd-gate speakerguardd-selfcheck speakerguardd-session; do
+                      install -Dm755 packaging/session/$f $lx/$f
+                      substituteInPlace $lx/$f --replace-quiet /usr/share/speakerguardd/ $out/share/speakerguardd/
+                    done
+                    install -Dm644 packaging/session/wiring.py packaging/session/gen.py -t $lx
+                    substituteInPlace $lx/gen.py --replace-fail /usr/share/speakerguardd/ $out/share/speakerguardd/
+                    substituteInPlace $lx/speakerguardd-gate $lx/speakerguardd-provision \
+                      --replace-fail 'default="aurora-speaker-tuning"' "default=\"$out/bin/aurora-speaker-tuning\""
+                    substituteInPlace $lx/speakerguardd-gate --replace-fail '["amixer",' '["${final.alsa-utils}/bin/amixer",'
+                    patchShebangs --host $lx
+                    install -Dm644 packaging/session/gate.json -t $out/share/speakerguardd
+                    install -Dm644 packaging/session/parity.json -t $out/share/speakerguardd
+                    install -Dm644 packaging/pipewire/sgv2-*.conf -t $out/share/speakerguardd/pipewire
+                    install -Dm644 packaging/wireplumber/60-sgv2-*.conf -t $out/share/speakerguardd/wireplumber
+                    install -Dm644 packaging/etc/speakerguardd.conf.example docs/NEW-PLATFORM.md -t $out/share/doc/speakerguardd-v2
+                    rename() {
+                      sed -e "s@/usr/libexec/speakerguardd/@$lx/@g" -e "s@^ExecStart=/usr/bin/speakerguardd @ExecStart=$lx/speakerguardd @" \
+                          -e "s@/usr/share/speakerguardd/@$out/share/speakerguardd/@g" \
+                          -e 's@\bspeakerguardd\(-[a-z]\+\)\?\.\(service\|path\)\b@speakerguardd-v2\1.\2@g' "$1" > "$2"
+                    }
+                    for u in ${toString units}; do rename packaging/systemd/$u $out/lib/systemd/system/''${u/speakerguardd/speakerguardd-v2}; done
+                    for u in ${toString userUnits}; do rename packaging/systemd/$u $out/lib/systemd/user/''${u/speakerguardd/speakerguardd-v2}; done
+                    install -Dm644 -t $out/share/licenses/speakerguardd-v2 LICENSE crates/aurora-speaker-tuning/LICENSE-aurora-audio-dsp
+                  '';
+                  meta = prev.speakerguardd-v2.meta or {
+                    description = "In-graph speaker protection for Apple Silicon Macs (speakerguardd 1.0)";
+                    license = final.lib.licenses.mit;
+                    platforms = [ "aarch64-linux" ];
+                    mainProgram = "aurora-speaker-tuning";
+                  };
+                };
+            }
+        )
+      ];
+    })
 
     # Aurora kernel v2 speaker protection (`speakerguardd-v2` + legacy `speakersafetyd` gate)
     # so `linux-aurora` speaker amp controls (`Amp Gain Volume`) are managed by `speakerguardd-v2`

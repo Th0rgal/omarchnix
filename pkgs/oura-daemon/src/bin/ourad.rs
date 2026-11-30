@@ -57,8 +57,13 @@ struct Args {
     scan_timeout: u64,
 
     /// Periodic background sync interval in minutes (0 disables periodic sync).
-    #[arg(long, default_value_t = 15)]
+    #[arg(long, default_value_t = 30)]
     sync_interval_minutes: u64,
+
+    /// Disconnect BLE GATT link after each sync when Gesture Mode is OFF to save
+    /// both MacBook Bluetooth radio power and Oura Ring battery.
+    #[arg(long, default_value_t = false)]
+    disconnect_idle: bool,
 }
 
 enum DaemonCmd {
@@ -1032,6 +1037,11 @@ async fn main() -> Result<()> {
             }
             DaemonCmd::Sync => {
                 pending = run_sync(&mut warm, &args, &key_path, &db_path, &mut cmd_rx, &state_tx).await;
+                if args.disconnect_idle && pending.is_none() {
+                    if let Some((c, _)) = warm.take() {
+                        let _ = c.transport().disconnect().await;
+                    }
+                }
             }
             DaemonCmd::LiveHr { seconds } => {
                 run_live_hr(&mut warm, &args, &key_path, &db_path, seconds, &state_tx).await;

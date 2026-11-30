@@ -125,13 +125,46 @@ apply_apple_silicon_profile() {
   # GLib GPowerProfileMonitor clients toggle background Energy Saver timers.
   set_ppd_profile "$ppd_profile"
 
-  # 1. CPU cluster P-states & Avalanche boost calibrated to M2 (T8112) V/F Pareto knees:
-  # - `power-saver`: E<=2256 MHz (peak 3,421 ev/J) + P<=1968 MHz (peak 7,058 ev/J, <4.9W SoC)
-  #   gives 3.4x faster 1-thread responsiveness and +12.5% better Joules/task than E-only 2004 MHz.
-  # - `balanced` (battery): E<=2424 MHz + P<=2400 MHz (peak 1-thread 2,448 ev/J @ 3.25W SoC,
-  #   78% of max 8-core speed at 54% of SoC power).
-  # - `balanced` (AC): E<=2424 MHz + P<=3204 MHz, boost=0 (100% multi-core speed without boost Vmax tax).
-  # - `performance`: E<=2424 MHz + P<=3504 MHz, boost=1 (maximum single-core burst + unclamped builds).
+  # 1. CPU cluster topology (P-core hotplug in Power-Saver) & M2 (T8112) V/F Pareto knees:
+  # - `power-saver`:
+  #     * default `4e0p`: offline Avalanche P-cores `cpu4..7` (powers down VDD_P + 16 MiB L2)
+  #       and cap Blizzard E-cores `cpu0..3` at <= 2004 MHz (lowest V/F knee).
+  #     * A/B bench mode `4e1p` (set via `~/.config/omarchy/powersaver-topology` or
+  #       `OMARCHNIX_POWERSAVER_TOPOLOGY=4e1p`): offline `cpu5..7`, keep `cpu4` <= 1968 MHz
+  #       (peak 7,058 ev/J) + E <= 2256 MHz.
+  # - `balanced` (battery): all 8 cores online (P-cores sleep in CPU PD at ~0 mW), boost=0,
+  #   E <= 2424 MHz + P <= 2400 MHz (zero UX degradation, 78% max speed at 54% SoC power).
+  # - `balanced` (AC): all 8 cores online, boost=0, E <= 2424 MHz + P <= 3204 MHz.
+  # - `performance`: all 8 cores online, boost=1, E <= 2424 MHz + P <= 3504 MHz.
+  local ps_topology="${OMARCHNIX_POWERSAVER_TOPOLOGY:-}"
+  local topo_file="${XDG_CONFIG_HOME:-$HOME/.config}/omarchy/powersaver-topology"
+  if [[ -z $ps_topology && -r $topo_file ]]; then
+    ps_topology=$(tr -d '[:space:]' <"$topo_file" 2>/dev/null || true)
+  fi
+  [[ $ps_topology == "4e1p" ]] || ps_topology="4e0p"
+
+  local cpu_idx online_path
+  if [[ $target == "power-saver" ]]; then
+    if [[ $ps_topology == "4e1p" ]]; then
+      [[ -w /sys/devices/system/cpu/cpu4/online ]] && printf '1\n' >/sys/devices/system/cpu/cpu4/online 2>/dev/null || true
+      for cpu_idx in 5 6 7; do
+        online_path="/sys/devices/system/cpu/cpu${cpu_idx}/online"
+        [[ -w $online_path ]] && printf '0\n' >"$online_path" 2>/dev/null || true
+      done
+    else
+      for cpu_idx in 4 5 6 7; do
+        online_path="/sys/devices/system/cpu/cpu${cpu_idx}/online"
+        [[ -w $online_path ]] && printf '0\n' >"$online_path" 2>/dev/null || true
+      done
+    fi
+  else
+    # Bring Avalanche P-cores back online BEFORE touching policy4/scaling_max_freq.
+    for cpu_idx in 4 5 6 7; do
+      online_path="/sys/devices/system/cpu/cpu${cpu_idx}/online"
+      [[ -w $online_path ]] && printf '1\n' >"$online_path" 2>/dev/null || true
+    done
+  fi
+
   local boost_path="/sys/devices/system/cpu/cpufreq/boost"
   if [[ $target == "performance" ]]; then
     [[ -w $boost_path ]] && printf '1\n' >"$boost_path" 2>/dev/null || true
@@ -155,12 +188,16 @@ apply_apple_silicon_profile() {
     if (( cap < 1024 )); then
       # Blizzard / Sawtooth efficiency cluster
       if [[ $target == "power-saver" ]]; then
-        target_khz=$(pick_freq_le 2260000 "${avail_raw[@]}")
+        if [[ $ps_topology == "4e1p" ]]; then
+          target_khz=$(pick_freq_le 2260000 "${avail_raw[@]}")
+        else
+          target_khz=$(pick_freq_le 2010000 "${avail_raw[@]}")
+        fi
       else
         target_khz=$(pick_freq_max "${avail_raw[@]}")
       fi
     else
-      # Avalanche / Everest performance cluster
+      # Avalanche / Everest performance cluster (online in 4e1p, balanced, performance)
       case "$target" in
         power-saver)
           target_khz=$(pick_freq_le 2000000 "${avail_raw[@]}")
@@ -216,7 +253,21 @@ apply_apple_silicon_profile() {
     fi
   fi
 
-  # 3. Hyprland compositor GPU bandwidth tuning (1-pass saver, 2-pass battery balanced, 3-pass AC).
+  # 3. Apple AGX GPU Runtime PM autosuspend delay (ms):
+  # Cut GPU rail quickly between static frames without touching visual quality/blur.
+  local gpu_delay=200
+  if [[ $target == "power-saver" ]]; then
+    gpu_delay=50
+  elif [[ $target == "performance" ]]; then
+    gpu_delay=1000
+  fi
+  local agx_delay
+  for agx_delay in /sys/bus/platform/drivers/asahi/*/power/autosuspend_delay_ms; do
+    [[ -w $agx_delay ]] && printf '%s\n' "$gpu_delay" >"$agx_delay" 2>/dev/null || true
+  done
+
+  # 4. Preserve full 3-pass Kawase blur in Balanced (0 UX degradation); only reduce
+  # blur in Power-Saver if explicitly opted-in via OMARCHNIX_POWERSAVER_BLUR_PASSES.
   local rt_dir="${XDG_RUNTIME_DIR:-/run/user/${uid}}"
   local sig="${HYPRLAND_INSTANCE_SIGNATURE:-}"
   if [[ -z $sig ]] && command -v hyprctl >/dev/null 2>&1 && [[ -d "$rt_dir/hypr" ]]; then
@@ -224,14 +275,24 @@ apply_apple_silicon_profile() {
   fi
   if [[ -n $sig ]] && command -v hyprctl >/dev/null 2>&1; then
     local blur_passes=3
-    if [[ $target == "power-saver" ]]; then
-      blur_passes=1
-    elif [[ $target == "balanced" && $source_mode == "battery" ]]; then
-      blur_passes=2
+    if [[ $target == "power-saver" && ${OMARCHNIX_POWERSAVER_BLUR_PASSES:-} =~ ^[1-3]$ ]]; then
+      blur_passes="${OMARCHNIX_POWERSAVER_BLUR_PASSES}"
     fi
     XDG_RUNTIME_DIR="$rt_dir" HYPRLAND_INSTANCE_SIGNATURE="$sig" \
       hyprctl --quiet eval "hl.config({ decoration = { blur = { passes = ${blur_passes} } } })" >/dev/null 2>&1 || true
   fi
+
+  # 5. Keyboard backlight: turn off in Power-Saver, restore when leaving Power-Saver.
+  if command -v omarchy-brightness-keyboard >/dev/null 2>&1; then
+    if [[ $target == "power-saver" ]]; then
+      omarchy-brightness-keyboard --no-osd off >/dev/null 2>&1 || true
+    else
+      omarchy-brightness-keyboard --no-osd restore >/dev/null 2>&1 || true
+    fi
+  fi
+
+  # 6. Notify omarchnix-app-napd immediately so hidden scopes switch between AC / Soft Nap / Hard Freeze.
+  pkill -USR1 -x omarchnix-app-napd >/dev/null 2>&1 || true
 }
 
 mkdir -p "$state_dir"

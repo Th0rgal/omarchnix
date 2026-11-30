@@ -452,6 +452,7 @@ in
 
   imports = [
     ./hyprland.nix
+    ./app-nap.nix
     ./waybar.nix
     ./omarchy-shell.nix
     ./macos.nix

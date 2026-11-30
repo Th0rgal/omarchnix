@@ -15,8 +15,8 @@ Item {
   property var shell: null
   property var manifest: null
 
-  // Milliseconds between frames; the output drops after a few seconds.
-  property int interval: 500
+  // Milliseconds between frames; 2000ms keeps external DCP outputs alive at 4x fewer GPU wakeups.
+  property int interval: 2000
   property bool tick: false
 
   function isExternal(screen) {

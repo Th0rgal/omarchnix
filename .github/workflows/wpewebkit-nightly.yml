@@ -24,7 +24,9 @@ permissions:
   contents: read
 
 env:
-  CACHE_URL: https://omarchnix-nix-cache-gra.s3.gra.io.cloud.ovh.net
+  # Authenticated store URL: checks and verification must not depend on object ACLs or on
+  # Nix's negative narinfo cache (Nix has no per-object `acl` setting for S3 stores).
+  S3_STORE: s3://omarchnix-nix-cache-gra?endpoint=s3.gra.io.cloud.ovh.net&region=gra
 
 jobs:
   aarch64:
@@ -37,6 +39,8 @@ jobs:
         id: drv
         env:
           ORB_REF: ${{ inputs.orb_ref || 'master' }}
+          AWS_ACCESS_KEY_ID: ${{ secrets.NIX_CACHE_S3_ACCESS_KEY }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.NIX_CACHE_S3_SECRET_KEY }}
         run: |
           set -euo pipefail
           case "$ORB_REF" in *[!A-Za-z0-9._/-]*) echo "invalid orb_ref" >&2; exit 1 ;; esac
@@ -52,7 +56,7 @@ jobs:
           echo "attr=$attr" >> "$GITHUB_OUTPUT"
           echo "out=$out" >> "$GITHUB_OUTPUT"
           echo "WPE WebKit $version from $flake -> $out" >> "$GITHUB_STEP_SUMMARY"
-          if nix path-info --store "$CACHE_URL" "$out" >/dev/null 2>&1; then
+          if nix path-info --store "$S3_STORE" "$out" >/dev/null 2>&1; then
             echo "cached=true" >> "$GITHUB_OUTPUT"
             echo "Already in the OVH cache: nothing to build." >> "$GITHUB_STEP_SUMMARY"
           else
@@ -65,7 +69,11 @@ jobs:
         run: |
           set -euo pipefail
           start=$(date +%s)
-          nix build "${{ steps.drv.outputs.attr }}^*" --max-jobs 1 --cores 16 --no-link -L
+          # A GC root outside the job workspace keeps the latest build alive on dgx-spark (the
+          # m2air builds through it) across garbage collections.
+          root="$HOME/.local/state/omarchnix/wpewebkit"
+          mkdir -p "$(dirname "$root")"
+          nix build "${{ steps.drv.outputs.attr }}^*" --max-jobs 1 --cores 16 --out-link "$root" -L
           echo "Built in $(( ($(date +%s) - start) / 60 )) min." >> "$GITHUB_STEP_SUMMARY"
 
       - name: Push to the OVH Nix cache
@@ -81,7 +89,6 @@ jobs:
           chmod 600 "$KEY_FILE"
           printf '%s\n' "$NIX_CACHE_SIGNING_KEY" > "$KEY_FILE"
           trap 'rm -f "$KEY_FILE"' EXIT
-          nix copy --to "s3://omarchnix-nix-cache-gra?endpoint=s3.gra.io.cloud.ovh.net&region=gra&acl=public-read&secret-key=$KEY_FILE" \
-            "${{ steps.drv.outputs.attr }}^*"
-          nix path-info --store "$CACHE_URL" "${{ steps.drv.outputs.out }}" >/dev/null
+          nix copy --to "$S3_STORE&secret-key=$KEY_FILE" "${{ steps.drv.outputs.attr }}^*"
+          nix path-info --store "$S3_STORE" "${{ steps.drv.outputs.out }}" >/dev/null
           echo "Pushed and verified in the OVH cache." >> "$GITHUB_STEP_SUMMARY"

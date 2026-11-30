@@ -2,7 +2,7 @@
   lib,
   pkgs,
 }:
-pkgs.runCommand "omarchnix-app-napd"
+pkgs.runCommandCC "omarchnix-app-napd"
   {
     nativeBuildInputs = [ pkgs.rustc ];
     meta = {

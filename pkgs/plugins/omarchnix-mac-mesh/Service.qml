@@ -17,7 +17,10 @@ Item {
   property string lastError: ""
   property bool busy: false
   property string busyRequestId: ""
+  property bool panelOpen: false
   property double nowSec: Math.floor(Date.now() / 1000)
+
+  readonly property bool autoApprove: !!(snapshot && snapshot.auto_approve === true)
 
   // Per-request operator UI overrides before clicking Approve (`target`: "sandbox"|"thomas", `ttl`: 15|60|240)
   property var draftTargets: ({})
@@ -153,6 +156,19 @@ Item {
     actionProc.running = true
   }
 
+  function setAutoApprove(enabled) {
+    if (busy || actionProc.running) return
+    busy = true
+    busyRequestId = "auto-approve"
+    lastError = ""
+    actionProc.command = [ctlBin, "auto-approve", enabled ? "on" : "off"]
+    actionProc.running = true
+  }
+
+  function toggleAutoApprove() {
+    setAutoApprove(!autoApprove)
+  }
+
   function openPreviewPort(port) {
     var p = Number(port || 0)
     if (p <= 0) return
@@ -174,10 +190,12 @@ Item {
     notifyLockState(shellLocked)
   }
 
+  // Adaptive tick: 1s only while panel is open or <2m remains; 60s otherwise to preserve E-core CPU PD.
   Timer {
-    interval: 1000
+    interval: (root.panelOpen || (root.minRemainingSeconds >= 0 && root.minRemainingSeconds <= 120)) ? 1000 : 60000
     repeat: true
     running: root.hasActive
+    triggeredOnStart: true
     onTriggered: root.nowSec = Math.floor(Date.now() / 1000)
   }
 

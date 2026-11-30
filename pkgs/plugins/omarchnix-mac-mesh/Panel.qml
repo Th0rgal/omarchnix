@@ -25,6 +25,17 @@ Panel {
       if (root.engine) root.engine.revokeAll()
       return "ok"
     }
+    function toggleAutoApprove(): string {
+      if (root.engine) root.engine.toggleAutoApprove()
+      return "ok"
+    }
+  }
+
+  onOpenedChanged: {
+    if (root.engine) {
+      root.engine.panelOpen = root.opened
+      if (root.opened) root.engine.nowSec = Math.floor(Date.now() / 1000)
+    }
   }
 
   readonly property color foreground: bar ? bar.foreground : Commons.Color.foreground
@@ -37,6 +48,7 @@ Panel {
 
   readonly property bool hasPending: engine ? engine.hasPending : false
   readonly property bool hasActive: engine ? engine.hasActive : false
+  readonly property bool autoApprove: engine ? engine.autoApprove : false
   readonly property var pendingList: engine ? engine.pendingRequests : []
   readonly property var activeList: engine ? engine.activeLeases : []
   readonly property string errText: engine ? engine.lastError : ""
@@ -52,26 +64,29 @@ Panel {
   readonly property color barIconTint: {
     if (hasPending) return warnColor
     if (hasActive) return okColor
+    if (autoApprove) return warnColor
     return bar ? bar.barForeground : Commons.Color.foreground
   }
 
   readonly property string barGlyph: {
     if (hasPending) return "󰒃"
     if (hasActive) return "󰌘"
+    if (autoApprove) return "󰄬"
     return "󰖂"
   }
 
   readonly property string barTooltip: {
+    var autoSuffix = autoApprove ? " · Auto-Approve ON" : ""
     if (hasPending) {
-      return "Mac Tether: " + pendingList.length + " mission request(s) waiting for Touch ID"
+      return "Mac Tether: " + pendingList.length + " mission request(s) waiting for Touch ID" + autoSuffix
     }
     if (hasActive && engine) {
       var rem = engine.minRemainingSeconds > 0 ? (" · " + engine.formatCountdown(engine.minRemainingSeconds)) : ""
-      return "Mac Tether Active (" + activeList.length + ")" + rem + " — Right-click: Revoke All"
+      return "Mac Tether Active (" + activeList.length + ")" + rem + autoSuffix + " — Right-click: Revoke All"
     }
     var umb = engine ? engine.umbrelTransportLabel : "Offline"
     var spk = engine ? engine.sparkTransportLabel : "Offline"
-    return "Lean-Mesh · Umbrel: " + umb + " · Spark: " + spk + " · Tether Idle"
+    return "Lean-Mesh · Umbrel: " + umb + " · Spark: " + spk + " · Tether Idle" + autoSuffix
   }
 
   readonly property string heroMeta: {
@@ -79,8 +94,9 @@ Panel {
     if (hasPending) return pendingList.length + " APPROVAL NEEDED"
     if (hasActive) {
       var c = engine.minRemainingSeconds > 0 ? (" · " + engine.formatCountdown(engine.minRemainingSeconds)) : ""
-      return activeList.length + " ACTIVE LEASE" + (activeList.length > 1 ? "S" : "") + c
+      return activeList.length + " ACTIVE LEASE" + (activeList.length > 1 ? "S" : "") + c + (autoApprove ? " · AUTO" : "")
     }
+    if (autoApprove) return "AUTO-APPROVE ON (UNLOCKED)"
     return engine.coreOnline ? "SOVEREIGN MESH READY" : "ORB CORE OFFLINE"
   }
 
@@ -95,7 +111,7 @@ Panel {
     tooltipText: root.barTooltip
     text: root.barGlyph
     foreground: root.barIconTint
-    active: root.hasPending || root.hasActive
+    active: root.hasPending || root.hasActive || root.autoApprove
     activeColor: root.barIconTint
     opacity: root.hasPending ? root.pulseAlpha : 1.0
     onPressed: function(mouseBtn) {
@@ -143,7 +159,7 @@ Panel {
             foreground: root.foreground
             iconComponent: Text {
               text: root.barGlyph
-              color: root.hasPending ? root.warnColor : (root.hasActive ? root.okColor : root.foreground)
+              color: root.hasPending || root.autoApprove ? root.warnColor : (root.hasActive ? root.okColor : root.foreground)
               font.family: root.fontFamily
               font.pixelSize: Style.space(26)
             }
@@ -245,6 +261,67 @@ Panel {
                   font.pixelSize: Style.font.caption
                   font.bold: true
                 }
+              }
+            }
+          }
+
+          // Auto-Approve mode toggle (approves incoming tether requests automatically while unlocked)
+          BorderSurface {
+            Layout.fillWidth: true
+            implicitHeight: autoApproveRow.implicitHeight + Style.space(14)
+            color: root.autoApprove
+              ? Style.selectedFillFor(root.foreground, root.warnColor)
+              : Qt.rgba(Commons.Color.foreground.r, Commons.Color.foreground.g, Commons.Color.foreground.b, 0.04)
+            borderSpec: Border.controlSpec(root.autoApprove ? "selected" : "subtle", root.foreground, root.autoApprove ? root.warnColor : Commons.Color.accent)
+            radius: Style.cornerRadius
+
+            RowLayout {
+              id: autoApproveRow
+              anchors.left: parent.left
+              anchors.right: parent.right
+              anchors.verticalCenter: parent.verticalCenter
+              anchors.leftMargin: Style.space(10)
+              anchors.rightMargin: Style.space(8)
+              spacing: Style.space(8)
+
+              ColumnLayout {
+                Layout.fillWidth: true
+                spacing: Style.space(2)
+
+                Text {
+                  Layout.fillWidth: true
+                  textFormat: Text.PlainText
+                  text: "Auto-Approve"
+                  color: root.foreground
+                  font.family: root.fontFamily
+                  font.pixelSize: Style.font.bodySmall
+                  font.bold: true
+                }
+
+                Text {
+                  Layout.fillWidth: true
+                  textFormat: Text.PlainText
+                  text: root.autoApprove
+                    ? "Active — auto-accepting requests while unlocked"
+                    : "Accept incoming tethers without Touch ID"
+                  color: root.autoApprove ? root.warnColor : root.dim
+                  font.family: root.fontFamily
+                  font.pixelSize: Style.font.caption
+                  elide: Text.ElideRight
+                }
+              }
+
+              Ui.Button {
+                bordered: true
+                selected: root.autoApprove
+                enabled: !(root.engine && root.engine.busy)
+                foreground: root.autoApprove ? root.warnColor : root.foreground
+                fontSize: Style.font.caption
+                text: root.autoApprove ? "ON" : "OFF"
+                tooltipText: root.autoApprove
+                  ? "Disable Auto-Approve (restore Touch ID prompt for each request)"
+                  : "Enable Auto-Approve (automatically accept all tether requests while unlocked)"
+                onClicked: if (root.engine) root.engine.toggleAutoApprove()
               }
             }
           }
@@ -557,7 +634,9 @@ Panel {
             Layout.fillWidth: true
             textFormat: Text.PlainText
             wrapMode: Text.WordWrap
-            text: "No active MacBook tether leases. Missions requesting `request_macbook_tether` require Touch ID here; SSH leases auto-revoke on screen lock or lid close."
+            text: root.autoApprove
+              ? "Auto-Approve is ON: incoming `request_macbook_tether` requests are approved automatically while this Mac is unlocked and open. Pauses & revokes SSH leases on lock or lid close."
+              : "No active MacBook tether leases. Missions requesting `request_macbook_tether` require Touch ID here; SSH leases auto-revoke on screen lock or lid close."
             color: root.dim
             font.family: root.fontFamily
             font.pixelSize: Style.font.caption

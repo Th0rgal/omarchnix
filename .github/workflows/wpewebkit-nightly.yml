@@ -1,0 +1,87 @@
+name: wpewebkit nightly
+
+# Builds Orb's pinned WPE WebKit (github:Th0rgal/orb, nix/wpewebkit/package.nix) for
+# aarch64-linux on dgx-spark and pushes it, signed, to the OVH Nix cache, so neither the m2air
+# nor any other machine ever compiles WebKit. The pin rarely moves, so most nights this is a
+# cache check that takes seconds. A version bump in Orb is built here before it is merged:
+# dispatch this workflow with the bump branch as `orb_ref`.
+
+on:
+  schedule:
+    - cron: "17 2 * * *" # 02:17 UTC, off the hour
+  workflow_dispatch:
+    inputs:
+      orb_ref:
+        description: "Th0rgal/orb branch, tag or commit to build (e.g. a WPE bump branch)"
+        type: string
+        default: master
+
+concurrency:
+  group: wpewebkit-nightly
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+env:
+  CACHE_URL: https://omarchnix-nix-cache-gra.s3.gra.io.cloud.ovh.net
+
+jobs:
+  aarch64:
+    if: github.repository == 'Th0rgal/omarchnix'
+    runs-on: [self-hosted, linux, arm64, spark]
+    # A cold WebKit build on 16 cores takes a couple of hours; leave room for a slow night.
+    timeout-minutes: 480
+    steps:
+      - name: Resolve the WPE WebKit derivation
+        id: drv
+        env:
+          ORB_REF: ${{ inputs.orb_ref || 'master' }}
+        run: |
+          set -euo pipefail
+          case "$ORB_REF" in *[!A-Za-z0-9._/-]*) echo "invalid orb_ref" >&2; exit 1 ;; esac
+          # A branch name may contain "/", which the path form of a github: flake URL cannot carry.
+          if printf '%s' "$ORB_REF" | grep -Eq '^[0-9a-f]{40}$'; then
+            flake="github:Th0rgal/orb?rev=$ORB_REF"
+          else
+            flake="github:Th0rgal/orb?ref=$ORB_REF"
+          fi
+          attr="$flake#packages.aarch64-linux.wpewebkit"
+          out="$(nix eval --raw "$attr.outPath")"
+          version="$(nix eval --raw "$attr.version")"
+          echo "attr=$attr" >> "$GITHUB_OUTPUT"
+          echo "out=$out" >> "$GITHUB_OUTPUT"
+          echo "WPE WebKit $version from $flake -> $out" >> "$GITHUB_STEP_SUMMARY"
+          if nix path-info --store "$CACHE_URL" "$out" >/dev/null 2>&1; then
+            echo "cached=true" >> "$GITHUB_OUTPUT"
+            echo "Already in the OVH cache: nothing to build." >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "cached=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Build on dgx-spark
+        if: steps.drv.outputs.cached != 'true'
+        # dgx-spark also serves inference: one job, 16 of its 20 cores.
+        run: |
+          set -euo pipefail
+          start=$(date +%s)
+          nix build "${{ steps.drv.outputs.attr }}^*" --max-jobs 1 --cores 16 --no-link -L
+          echo "Built in $(( ($(date +%s) - start) / 60 )) min." >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Push to the OVH Nix cache
+        if: steps.drv.outputs.cached != 'true'
+        env:
+          AWS_ACCESS_KEY_ID: ${{ secrets.NIX_CACHE_S3_ACCESS_KEY }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.NIX_CACHE_S3_SECRET_KEY }}
+          NIX_CACHE_SIGNING_KEY: ${{ secrets.NIX_CACHE_SIGNING_KEY }}
+        run: |
+          set -euo pipefail
+          [ -n "${AWS_ACCESS_KEY_ID:-}" ] && [ -n "${NIX_CACHE_SIGNING_KEY:-}" ] || { echo "cache secrets missing" >&2; exit 1; }
+          KEY_FILE="$(mktemp)"
+          chmod 600 "$KEY_FILE"
+          printf '%s\n' "$NIX_CACHE_SIGNING_KEY" > "$KEY_FILE"
+          trap 'rm -f "$KEY_FILE"' EXIT
+          nix copy --to "s3://omarchnix-nix-cache-gra?endpoint=s3.gra.io.cloud.ovh.net&region=gra&acl=public-read&secret-key=$KEY_FILE" \
+            "${{ steps.drv.outputs.attr }}^*"
+          nix path-info --store "$CACHE_URL" "${{ steps.drv.outputs.out }}" >/dev/null
+          echo "Pushed and verified in the OVH cache." >> "$GITHUB_STEP_SUMMARY"

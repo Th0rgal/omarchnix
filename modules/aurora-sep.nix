@@ -1196,36 +1196,38 @@ in
     # becoming a no-op once `nixos-aurora` itself ships `passthru.dualInterface = true`.
     (lib.mkIf (cfg.enable && (m2Cfg.speakerguarddIdlePacing or true)) {
       nixpkgs.overlays = lib.mkAfter [
-        (final: prev:
-          lib.optionalAttrs
-            ((prev ? speakerguardd-v2) && !(prev.speakerguardd-v2.passthru.dualInterface or false))
-            {
-              speakerguardd-v2 =
-                let
-                  crates = [
-                    "-p"
-                    "sgv2-core"
-                    "-p"
-                    "sgv2-lv2"
-                    "-p"
-                    "sgv2-supervisor"
-                    "-p"
-                    "aurora-speaker-tuning"
-                  ];
-                  units = [
-                    "speakerguardd.service"
-                    "speakerguardd-provision.service"
-                    "speakerguardd-selfcheck.service"
-                    "speakerguardd-switchtest.service"
-                    "speakerguardd-seat.service"
-                    "speakerguardd-seat.path"
-                    "speakerguardd-sleep.service"
-                  ];
-                  userUnits = [
-                    "speakerguardd-session.service"
-                    "speakerguardd-graph.service"
-                  ];
-                in
+        (
+          final: prev:
+          let
+            crates = [
+              "-p"
+              "sgv2-core"
+              "-p"
+              "sgv2-lv2"
+              "-p"
+              "sgv2-supervisor"
+              "-p"
+              "aurora-speaker-tuning"
+            ];
+            units = [
+              "speakerguardd.service"
+              "speakerguardd-provision.service"
+              "speakerguardd-selfcheck.service"
+              "speakerguardd-switchtest.service"
+              "speakerguardd-seat.service"
+              "speakerguardd-seat.path"
+              "speakerguardd-sleep.service"
+            ];
+            userUnits = [
+              "speakerguardd-session.service"
+              "speakerguardd-graph.service"
+            ];
+          in
+          lib.optionalAttrs (prev ? speakerguardd-v2) {
+            speakerguardd-v2 =
+              if prev.speakerguardd-v2.passthru.dualInterface or false then
+                prev.speakerguardd-v2
+              else
                 final.rustPlatform.buildRustPackage {
                   pname = "speakerguardd-v2";
                   version = "1.0.0-alpha.2";
@@ -1278,14 +1280,15 @@ in
                     for u in ${toString userUnits}; do rename packaging/systemd/$u $out/lib/systemd/user/''${u/speakerguardd/speakerguardd-v2}; done
                     install -Dm644 -t $out/share/licenses/speakerguardd-v2 LICENSE crates/aurora-speaker-tuning/LICENSE-aurora-audio-dsp
                   '';
-                  meta = prev.speakerguardd-v2.meta or {
-                    description = "In-graph speaker protection for Apple Silicon Macs (speakerguardd 1.0)";
-                    license = final.lib.licenses.mit;
-                    platforms = [ "aarch64-linux" ];
-                    mainProgram = "aurora-speaker-tuning";
-                  };
+                  meta =
+                    prev.speakerguardd-v2.meta or {
+                      description = "In-graph speaker protection for Apple Silicon Macs (speakerguardd 1.0)";
+                      license = final.lib.licenses.mit;
+                      platforms = [ "aarch64-linux" ];
+                      mainProgram = "aurora-speaker-tuning";
+                    };
                 };
-            }
+          }
         )
       ];
     })

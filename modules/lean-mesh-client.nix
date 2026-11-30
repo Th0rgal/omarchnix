@@ -712,26 +712,26 @@ in
 
     # Trigger roaming reconciliation immediately on real NetworkManager link/route changes
     # instead of waking the CPU every 15 seconds when the network is stationary.
-    networking.networkmanager.dispatcherScripts = lib.mkIf (
-      (lib.filterAttrs (_: inst: inst.roamingPeers != [ ]) enabledInstances) != { }
-    ) [
-      {
-        type = "basic";
-        source = pkgs.writeShellScript "90-lean-mesh-roam-dispatch" ''
-          action="''${2:-}"
-          case "$action" in
-            up|down|dhcp4-change|dhcp6-change|connectivity-change)
-              ${lib.concatStringsSep "\n" (
-                lib.mapAttrsToList (
-                  name: _inst:
-                  "${pkgs.systemd}/bin/systemctl start --no-block lean-mesh-${name}-roam.service >/dev/null 2>&1 || true"
-                ) (lib.filterAttrs (_: inst: inst.roamingPeers != [ ]) enabledInstances)
-              )}
-              ;;
-          esac
-        '';
-      }
-    ];
+    networking.networkmanager.dispatcherScripts =
+      lib.mkIf ((lib.filterAttrs (_: inst: inst.roamingPeers != [ ]) enabledInstances) != { })
+        [
+          {
+            type = "basic";
+            source = pkgs.writeShellScript "90-lean-mesh-roam-dispatch" ''
+              action="''${2:-}"
+              case "$action" in
+                up|down|dhcp4-change|dhcp6-change|connectivity-change)
+                  ${lib.concatStringsSep "\n" (
+                    lib.mapAttrsToList (
+                      name: _inst:
+                      "${pkgs.systemd}/bin/systemctl start --no-block lean-mesh-${name}-roam.service >/dev/null 2>&1 || true"
+                    ) (lib.filterAttrs (_: inst: inst.roamingPeers != [ ]) enabledInstances)
+                  )}
+                  ;;
+              esac
+            '';
+          }
+        ];
 
     systemd.timers = lib.mapAttrs' (
       name: _inst:

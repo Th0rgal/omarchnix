@@ -485,17 +485,20 @@ in
             serviceConfig = {
               CPUAffinity = "0-3";
             }
-            // lib.optionalAttrs (
-              !(builtins.elem name [
-                "pipewire"
-                "pipewire-pulse"
-                "wireplumber"
-                "speakerguardd-v2-session"
-                "omarchy-shell"
-              ])
-            ) {
-              TimerSlackNSec = "50ms";
-            };
+            //
+              lib.optionalAttrs
+                (
+                  !(builtins.elem name [
+                    "pipewire"
+                    "pipewire-pulse"
+                    "wireplumber"
+                    "speakerguardd-v2-session"
+                    "omarchy-shell"
+                  ])
+                )
+                {
+                  TimerSlackNSec = "50ms";
+                };
           })
       );
 

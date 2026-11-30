@@ -147,8 +147,12 @@ jobs:
           fi
           # Hosted runners skip the build when the cache has WebKit: fetch it with the credentials
           # (the daemon cannot read the private bucket by itself).
+          # Only the outputs the test links against (not the multi-GB debug info), and the rest of
+          # the closure from cache.nixos.org rather than across the Atlantic from OVH.
           if ! nix path-info "${{ steps.drv.outputs.out }}" >/dev/null 2>&1; then
-            nix copy --no-check-sigs --from "$S3_STORE" "${{ steps.drv.outputs.attr }}^*"
+            start=$(date +%s)
+            nix copy --no-check-sigs --substitute-on-destination --from "$S3_STORE" "${{ steps.drv.outputs.attr }}^out,dev"
+            echo "Fetched WebKit from the OVH cache in $(( $(date +%s) - start )) s." >> "$GITHUB_STEP_SUMMARY"
           fi
           # Run the test every night rather than reusing last night's result: the derivation only
           # changes with Orb's code, but the check is about this machine, kernel and WebKit today.

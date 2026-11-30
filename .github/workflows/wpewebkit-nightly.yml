@@ -17,10 +17,6 @@ on:
         type: string
         default: master
 
-concurrency:
-  group: wpewebkit-nightly
-  cancel-in-progress: false
-
 permissions:
   contents: read
 
@@ -49,6 +45,10 @@ jobs:
             cores: 0
             gcroot: false
     runs-on: ${{ fromJSON(matrix.runner) }}
+    # Per architecture: a cold x86_64 build on a hosted runner must not hold up dgx-spark.
+    concurrency:
+      group: wpewebkit-nightly-${{ matrix.system }}
+      cancel-in-progress: false
     # A cold WebKit build takes hours; hosted runners stop at 360 minutes regardless.
     timeout-minutes: 480
     steps:
@@ -87,6 +87,7 @@ jobs:
           out="$(nix eval --raw "$attr.outPath")"
           version="$(nix eval --raw "$attr.version")"
           echo "attr=$attr" >> "$GITHUB_OUTPUT"
+          echo "flake=$flake" >> "$GITHUB_OUTPUT"
           echo "out=$out" >> "$GITHUB_OUTPUT"
           echo "WPE WebKit $version from $flake -> $out" >> "$GITHUB_STEP_SUMMARY"
           if nix path-info --store "$S3_STORE" "$out" >/dev/null 2>&1; then
@@ -130,3 +131,24 @@ jobs:
           nix copy --to "$S3_STORE&secret-key=$KEY_FILE" "${{ steps.drv.outputs.attr }}^*"
           nix path-info --store "$S3_STORE" "${{ steps.drv.outputs.out }}" >/dev/null
           echo "Pushed and verified in the OVH cache." >> "$GITHUB_STEP_SUMMARY"
+
+      - name: End-to-end test of orb-webview-host
+        # LeanUI's out-of-process web view (Orb P1 and later): page load, pixels, JS bridge,
+        # click, typing, resize, in the Nix build sandbox. Skipped for refs that predate it.
+        env:
+          AWS_ACCESS_KEY_ID: ${{ secrets.NIX_CACHE_S3_ACCESS_KEY }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.NIX_CACHE_S3_SECRET_KEY }}
+        run: |
+          set -euo pipefail
+          test_attr="${{ steps.drv.outputs.flake }}#packages.${{ matrix.system }}.orb-webview-host.tests.e2e"
+          if ! nix eval --raw "$test_attr.drvPath" >/dev/null 2>&1; then
+            echo "No orb-webview-host at this ref: test skipped." >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          # Hosted runners skip the build when the cache has WebKit: fetch it with the credentials
+          # (the daemon cannot read the private bucket by itself).
+          if ! nix path-info "${{ steps.drv.outputs.out }}" >/dev/null 2>&1; then
+            nix copy --no-check-sigs --from "$S3_STORE" "${{ steps.drv.outputs.attr }}^*"
+          fi
+          nix build "$test_attr" --cores 4 --out-link e2e -L
+          { echo '```'; cat e2e/log; echo '```'; } >> "$GITHUB_STEP_SUMMARY"

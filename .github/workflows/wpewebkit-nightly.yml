@@ -1,10 +1,11 @@
 name: wpewebkit nightly
 
-# Builds Orb's pinned WPE WebKit (github:Th0rgal/orb, nix/wpewebkit/package.nix) for
-# aarch64-linux on dgx-spark and pushes it, signed, to the OVH Nix cache, so neither the m2air
-# nor any other machine ever compiles WebKit. The pin rarely moves, so most nights this is a
-# cache check that takes seconds. A version bump in Orb is built here before it is merged:
-# dispatch this workflow with the bump branch as `orb_ref`.
+# Builds Orb's pinned WPE WebKit (github:Th0rgal/orb, nix/wpewebkit/package.nix) and pushes it,
+# signed, to the OVH Nix cache, so neither the m2air nor any other machine ever compiles WebKit:
+# - aarch64-linux on dgx-spark (the m2air and every arm64 machine), kept alive there by a GC root;
+# - x86_64-linux on a GitHub-hosted runner (CI and VM tests), built once per pinned version.
+# The pin rarely moves, so most nights this is a cache check that takes seconds. A version bump
+# in Orb is built here before it is merged: dispatch this workflow with the bump branch as `orb_ref`.
 
 on:
   schedule:
@@ -29,12 +30,44 @@ env:
   S3_STORE: s3://omarchnix-nix-cache-gra?endpoint=s3.gra.io.cloud.ovh.net&region=gra
 
 jobs:
-  aarch64:
+  build:
     if: github.repository == 'Th0rgal/omarchnix'
-    runs-on: [self-hosted, linux, arm64, spark]
-    # A cold WebKit build on 16 cores takes a couple of hours; leave room for a slow night.
+    name: ${{ matrix.system }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # dgx-spark also serves inference: one job, 16 of its 20 cores. The m2air builds
+          # through spark, so spark's own store keeps WebKit even when the cache has it.
+          - system: aarch64-linux
+            runner: '["self-hosted", "linux", "arm64", "spark"]'
+            cores: 16
+            gcroot: true
+          # Hosted runner: 4 cores, a cold build takes a few hours, then never again per version.
+          - system: x86_64-linux
+            runner: '"ubuntu-latest"'
+            cores: 0
+            gcroot: false
+    runs-on: ${{ fromJSON(matrix.runner) }}
+    # A cold WebKit build takes hours; hosted runners stop at 360 minutes regardless.
     timeout-minutes: 480
     steps:
+      - name: Move the Nix store to the large disk
+        if: runner.environment == 'github-hosted'
+        run: |
+          set -euo pipefail
+          # The WebKit build tree does not fit in the root filesystem's free space.
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+          sudo mkdir -p /mnt/nix /nix
+          sudo mount --bind /mnt/nix /nix
+          df -h / /mnt
+
+      - uses: cachix/install-nix-action@v31
+        if: runner.environment == 'github-hosted'
+        with:
+          extra_nix_config: |
+            access-tokens = github.com=${{ secrets.GITHUB_TOKEN }}
+
       - name: Resolve the WPE WebKit derivation
         id: drv
         env:
@@ -50,7 +83,7 @@ jobs:
           else
             flake="github:Th0rgal/orb?ref=$ORB_REF"
           fi
-          attr="$flake#packages.aarch64-linux.wpewebkit"
+          attr="$flake#packages.${{ matrix.system }}.wpewebkit"
           out="$(nix eval --raw "$attr.outPath")"
           version="$(nix eval --raw "$attr.version")"
           echo "attr=$attr" >> "$GITHUB_OUTPUT"
@@ -63,18 +96,22 @@ jobs:
             echo "cached=false" >> "$GITHUB_OUTPUT"
           fi
 
-      - name: Build on dgx-spark
-        # Always: instant when spark still has it, and it (re)creates the GC root. The m2air
-        # builds through spark, so spark's own store must keep WebKit even when the cache has it.
-        # dgx-spark also serves inference: one job, 16 of its 20 cores.
+      - name: Build
+        # On spark: always, which is instant when spark still has it and (re)creates the GC root.
+        # Elsewhere: only when the cache lacks it.
+        if: matrix.gcroot || steps.drv.outputs.cached != 'true'
         run: |
           set -euo pipefail
           start=$(date +%s)
-          # A GC root outside the job workspace keeps the latest build alive on dgx-spark (the
-          # m2air builds through it) across garbage collections.
-          root="$HOME/.local/state/omarchnix/wpewebkit"
-          mkdir -p "$(dirname "$root")"
-          nix build "${{ steps.drv.outputs.attr }}^*" --max-jobs 1 --cores 16 --out-link "$root" -L
+          if ${{ matrix.gcroot }}; then
+            # A GC root outside the job workspace keeps the latest build alive across collections.
+            root="$HOME/.local/state/omarchnix/wpewebkit"
+            mkdir -p "$(dirname "$root")"
+            link=(--out-link "$root")
+          else
+            link=(--no-link)
+          fi
+          nix build "${{ steps.drv.outputs.attr }}^*" --max-jobs 1 --cores ${{ matrix.cores }} "${link[@]}" -L
           echo "Built in $(( ($(date +%s) - start) / 60 )) min." >> "$GITHUB_STEP_SUMMARY"
 
       - name: Push to the OVH Nix cache

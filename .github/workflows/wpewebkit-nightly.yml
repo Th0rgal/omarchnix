@@ -150,5 +150,9 @@ jobs:
           if ! nix path-info "${{ steps.drv.outputs.out }}" >/dev/null 2>&1; then
             nix copy --no-check-sigs --from "$S3_STORE" "${{ steps.drv.outputs.attr }}^*"
           fi
+          # Run the test every night rather than reusing last night's result: the derivation only
+          # changes with Orb's code, but the check is about this machine, kernel and WebKit today.
+          rm -f e2e
+          nix store delete "$(nix eval --raw "$test_attr.outPath")" >/dev/null 2>&1 || true
           nix build "$test_attr" --cores 4 --out-link e2e -L
           { echo '```'; cat e2e/log; echo '```'; } >> "$GITHUB_STEP_SUMMARY"

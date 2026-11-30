@@ -147,11 +147,22 @@ jobs:
           fi
           # Hosted runners skip the build when the cache has WebKit: fetch it with the credentials
           # (the daemon cannot read the private bucket by itself).
-          # Only the outputs the test links against (not the multi-GB debug info), and the rest of
-          # the closure from cache.nixos.org rather than across the Atlantic from OVH.
+          # Only the two outputs the test links against (not the multi-GB debug info). Walking the
+          # whole closure through the bucket took 75 min, so: read their references from the
+          # bucket, substitute those from cache.nixos.org, then copy just WebKit.
           if ! nix path-info "${{ steps.drv.outputs.out }}" >/dev/null 2>&1; then
             start=$(date +%s)
-            nix copy --no-check-sigs --substitute-on-destination --from "$S3_STORE" "${{ steps.drv.outputs.attr }}^out,dev"
+            attr="${{ steps.drv.outputs.attr }}"
+            webkit=("$(nix eval --raw "$attr.out.outPath")" "$(nix eval --raw "$attr.dev.outPath")")
+            refs=$(nix path-info --json --store "$S3_STORE" "${webkit[@]}" \
+              | jq -r '.. | .references? // empty | .[]' | sort -u | grep -vxF -e "${webkit[0]}" -e "${webkit[1]}" \
+              | sed 's|^\([^/]\)|/nix/store/\1|')
+            # A reference cache.nixos.org lacks makes this fail: then take the slow full copy.
+            if nix-store --realise $refs >/dev/null; then
+              nix copy --no-recursive --no-check-sigs --from "$S3_STORE" "${webkit[@]}"
+            else
+              nix copy --no-check-sigs --substitute-on-destination --from "$S3_STORE" "${webkit[@]}"
+            fi
             echo "Fetched WebKit from the OVH cache in $(( $(date +%s) - start )) s." >> "$GITHUB_STEP_SUMMARY"
           fi
           # Run the test every night rather than reusing last night's result: the derivation only

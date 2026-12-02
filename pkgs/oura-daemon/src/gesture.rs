@@ -116,8 +116,8 @@ enum TemplateClass {
     SwipeLeft,
 }
 
-const ALL_CLASSES: [TemplateClass; 4] = [
-    TemplateClass::OpenMc,
+const STANDBY_CLASSES: [TemplateClass; 1] = [TemplateClass::OpenMc];
+const ARMED_CLASSES: [TemplateClass; 3] = [
     TemplateClass::CloseMc,
     TemplateClass::SwipeRight,
     TemplateClass::SwipeLeft,
@@ -297,6 +297,8 @@ pub struct GestureDetector {
     cand_cls: Option<TemplateClass>,
     cand_score: f64,
     cand_age: u32,
+    cand_flipped: bool,
+    ring_xy_flipped: bool,
     sync_grace_ms: u32,
     gravity: Option<[f64; 3]>,
     state: NavState,
@@ -318,6 +320,8 @@ impl GestureDetector {
             cand_cls: None,
             cand_score: 0.0,
             cand_age: 0,
+            cand_flipped: false,
+            ring_xy_flipped: false,
             sync_grace_ms: 0,
             gravity: None,
             state: NavState::Standby { cooldown_ms: 0 },
@@ -339,6 +343,8 @@ impl GestureDetector {
         self.cand_cls = None;
         self.cand_score = 0.0;
         self.cand_age = 0;
+        self.cand_flipped = false;
+        self.ring_xy_flipped = false;
     }
 
     pub fn has_templates(&self) -> bool {
@@ -652,6 +658,7 @@ impl GestureDetector {
                     self.cand_cls = None;
                     self.cand_score = 0.0;
                     self.cand_age = 0;
+                    self.cand_flipped = false;
                     return Some(GestureAction::MissionControlHide);
                 }
                 in_cooldown = *cooldown_ms > 0;
@@ -673,19 +680,39 @@ impl GestureDetector {
 
         if max_lg < min_lin_g {
             if let Some(cls) = self.cand_cls.take() {
+                let flipped = self.cand_flipped;
                 self.cand_score = 0.0;
                 self.cand_age = 0;
-                return self.commit_template_class(cls, cooldown_default);
+                self.cand_flipped = false;
+                return self.commit_template_class(cls, flipped, cooldown_default);
             }
             return None;
         }
+
+        // Only score classes actionable in the current NavState so disallowed classes
+        // (e.g. CloseMc/SwipeRight while Standby) cannot hijack `cand_cls` and suppress
+        // a valid OpenMc. In Standby, evaluate both nominal `(x, y, z)` and 180° ring-flip
+        // `(-x, -y, z)` symmetry, then latch the detected orientation for the Armed session
+        // so lateral swipe direction stays unambiguous and consistent.
+        let is_standby = matches!(self.state, NavState::Standby { .. });
+        let allowed_classes: &[TemplateClass] = if is_standby {
+            &STANDBY_CLASSES
+        } else {
+            &ARMED_CLASSES
+        };
+        let flip_modes: &[bool] = if is_standby {
+            &[false, true]
+        } else {
+            std::slice::from_ref(&self.ring_xy_flipped)
+        };
 
         // Multi-scale cosine similarity across 3 gesture speeds:
         // fast (0.6x), nominal (1.0x), and slow (1.4x) resampled onto `w_len` points.
         let spans = [fast_span, w_len, slow_span];
         let mut resampled = vec![0.0_f64; w_len * 3];
-        let mut best_cls = TemplateClass::OpenMc;
+        let mut best_cls = allowed_classes[0];
         let mut best_score = f64::NEG_INFINITY;
+        let mut best_flipped = self.ring_xy_flipped;
         let buf_len = self.window.len();
 
         for &span in &spans {
@@ -716,17 +743,23 @@ impl GestureDetector {
             if win_norm < 1e-6 {
                 continue;
             }
-            for cls in ALL_CLASSES {
-                let tv = tpl.vector_for(cls);
-                let acc: f64 = resampled
-                    .iter()
-                    .zip(tv.iter())
-                    .map(|(a, b)| a * b)
-                    .sum();
-                let score = acc / win_norm;
-                if score > best_score {
-                    best_score = score;
-                    best_cls = cls;
+            for &flipped in flip_modes {
+                let xy_sign = if flipped { -1.0 } else { 1.0 };
+                for &cls in allowed_classes {
+                    let tv = tpl.vector_for(cls);
+                    let mut acc = 0.0;
+                    for i in 0..w_len {
+                        let base = i * 3;
+                        acc += (xy_sign * resampled[base]) * tv[base]
+                            + (xy_sign * resampled[base + 1]) * tv[base + 1]
+                            + resampled[base + 2] * tv[base + 2];
+                    }
+                    let score = acc / win_norm;
+                    if score > best_score {
+                        best_score = score;
+                        best_cls = cls;
+                        best_flipped = flipped;
+                    }
                 }
             }
         }
@@ -736,6 +769,7 @@ impl GestureDetector {
                 self.cand_cls = Some(best_cls);
                 self.cand_score = best_score;
                 self.cand_age = 0;
+                self.cand_flipped = best_flipped;
             } else {
                 self.cand_age += 1;
             }
@@ -745,9 +779,11 @@ impl GestureDetector {
 
         if self.cand_cls.is_some() && self.cand_age >= peak_confirm {
             let cls = self.cand_cls.take().unwrap();
+            let flipped = self.cand_flipped;
             self.cand_score = 0.0;
             self.cand_age = 0;
-            return self.commit_template_class(cls, cooldown_default);
+            self.cand_flipped = false;
+            return self.commit_template_class(cls, flipped, cooldown_default);
         }
 
         None
@@ -756,11 +792,13 @@ impl GestureDetector {
     fn commit_template_class(
         &mut self,
         cls: TemplateClass,
+        flipped: bool,
         cooldown_ms: u32,
     ) -> Option<GestureAction> {
         let invert_h = self.config.invert_h;
         match (self.state, cls) {
             (NavState::Standby { .. }, TemplateClass::OpenMc) => {
+                self.ring_xy_flipped = flipped;
                 self.state = NavState::Armed {
                     remaining_ms: self.config.armed_timeout_ms,
                     cooldown_ms: cooldown_ms.max(self.config.lift_settle_ms),
@@ -1011,6 +1049,102 @@ mod tests {
         // close_mc returns to Standby and emits MissionControlHide.
         assert_eq!(
             feed_wave(&mut det, [0.0, 0.0, -1.0]),
+            vec![GestureAction::MissionControlHide]
+        );
+        assert!(!det.attitude().nav_armed);
+    }
+
+    #[test]
+    fn matched_filter_handles_180_degree_ring_flip_and_state_gating() {
+        let w = 8;
+        let make_tpl = |axis: [f64; 3]| -> Vec<f64> {
+            let mut v = Vec::with_capacity(w * 3);
+            for i in 0..w {
+                let amp = if (3..=5).contains(&i) { 2.0 } else { 0.2 };
+                v.push(axis[0] * amp);
+                v.push(axis[1] * amp);
+                v.push(axis[2] * amp);
+            }
+            l2_normalize(&mut v);
+            v
+        };
+        // Intentionally make close_mc overlap strongly with open_mc so a Standby
+        // detector that scores disallowed classes would let close_mc hijack open_mc.
+        let tpls = GestureTemplates {
+            window_len: w,
+            sample_dt_ms: 20,
+            min_lin_g: 0.8,
+            peak_confirm_samples: 2,
+            cooldown_ms: 200,
+            thresholds: TemplateThresholds {
+                open_mc: 0.80,
+                close_mc: 0.80,
+                swipe_right: 0.85,
+                swipe_left: 0.85,
+            },
+            templates: TemplateVectors {
+                open_mc: make_tpl([-1.0, -0.2, 1.0]),
+                close_mc: make_tpl([-1.0, -0.15, 0.95]),
+                swipe_right: make_tpl([-1.0, 0.0, 0.0]),
+                swipe_left: make_tpl([1.0, 0.0, 0.0]),
+            },
+        };
+
+        let mut det = GestureDetector::new(GestureConfig::default());
+        det.set_templates(Some(tpls));
+
+        let feed_wave = |det: &mut GestureDetector, axis: [f64; 3]| -> Vec<GestureAction> {
+            let mut out = Vec::new();
+            for i in 0..(w + 6) {
+                let amp = if (3..=5).contains(&i) { 2.0 } else { 0.2 };
+                let s = AcmSample {
+                    x: (axis[0] * amp * 1000.0) as i16,
+                    y: (axis[1] * amp * 1000.0) as i16,
+                    z: (axis[2] * amp * 1000.0) as i16,
+                };
+                if let Some(a) = det.feed_50hz(s).0 {
+                    out.push(a);
+                }
+            }
+            out
+        };
+
+        // Ring worn flipped 180° front-to-back: (-x, -y, z) of open_mc -> [+1.0, +0.2, +1.0].
+        // Must still open Mission Control (and not be hijacked by close_mc while in Standby).
+        assert_eq!(
+            feed_wave(&mut det, [1.0, 0.2, 1.0]),
+            vec![GestureAction::MissionControlShow]
+        );
+        assert!(det.attitude().nav_armed);
+        assert!(det.ring_xy_flipped);
+
+        for _ in 0..20 {
+            det.feed_50hz(AcmSample {
+                x: 0,
+                y: 0,
+                z: -1000,
+            });
+        }
+
+        // While Armed with latched flip, flipped swipe_right ([+1, 0, 0]) maps back to
+        // swipe_right template (SpaceLeft) without ambiguity against swipe_left.
+        assert_eq!(
+            feed_wave(&mut det, [1.0, 0.0, 0.0]),
+            vec![GestureAction::SpaceLeft]
+        );
+        assert!(det.attitude().nav_armed);
+
+        for _ in 0..20 {
+            det.feed_50hz(AcmSample {
+                x: 0,
+                y: 0,
+                z: -1000,
+            });
+        }
+
+        // Flipped close_mc ([+1.0, +0.15, +0.95]) closes Mission Control.
+        assert_eq!(
+            feed_wave(&mut det, [1.0, 0.15, 0.95]),
             vec![GestureAction::MissionControlHide]
         );
         assert!(!det.attitude().nav_armed);

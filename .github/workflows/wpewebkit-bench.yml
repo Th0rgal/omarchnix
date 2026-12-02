@@ -1,0 +1,72 @@
+name: wpewebkit bench
+
+# On-demand measurements of Orb's out-of-process WPE web view on dgx-spark's GPU, outside the Nix
+# build sandbox (docs/ui/leanui-wpe.md, P2): `orb-desktop-native --bench-webview` (frame times with
+# the memfd copy and with DMA-BUF import, and the pixel delta between them) and the end-to-end test
+# with a real GPU (WebKit then hands out DMA-BUFs).
+
+on:
+  workflow_dispatch:
+    inputs:
+      orb_ref:
+        description: "Th0rgal/orb branch, tag or 40-hex commit"
+        type: string
+        default: master
+      frames:
+        description: "Frames per mode"
+        type: string
+        default: "240"
+
+permissions:
+  contents: read
+
+jobs:
+  spark:
+    if: github.repository == 'Th0rgal/omarchnix'
+    runs-on: [self-hosted, linux, arm64, spark]
+    timeout-minutes: 180
+    concurrency:
+      group: wpewebkit-bench
+      cancel-in-progress: false
+    steps:
+      - name: GPU and graphics stack
+        run: |
+          set -u
+          { echo '### GPU'; echo '```'
+            ls -l /dev/dri 2>&1 | head -10
+            ls /run/opengl-driver/share/vulkan/icd.d 2>&1
+            command -v nvidia-smi >/dev/null && nvidia-smi -L 2>&1 | head -3
+            echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Build orb-desktop-native and orb-webview-host
+        env:
+          ORB_REF: ${{ inputs.orb_ref }}
+        run: |
+          set -euo pipefail
+          case "$ORB_REF" in *[!A-Za-z0-9._/-]*) echo "invalid orb_ref" >&2; exit 1 ;; esac
+          if printf '%s' "$ORB_REF" | grep -Eq '^[0-9a-f]{40}$'; then flake="github:Th0rgal/orb?rev=$ORB_REF"
+          else flake="github:Th0rgal/orb?ref=$ORB_REF"; fi
+          # dgx-spark also serves inference: one job, 16 of its 20 cores.
+          nix build "$flake#packages.aarch64-linux.orb-desktop-bins" --max-jobs 1 --cores 16 --out-link bins -L
+          nix build "$flake#packages.aarch64-linux.orb-webview-host" --max-jobs 1 --cores 16 --out-link host -L
+
+      - name: End-to-end test on the GPU
+        run: |
+          set -uo pipefail
+          export ORB_WEBVIEW_HOST="$PWD/host/bin/orb-webview-host"
+          ./host/bin/test-webview-host | tee e2e.log
+          rc=${PIPESTATUS[0]}
+          { echo '### test-webview-host (real GPU)'; echo '```'; cat e2e.log; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          exit "$rc"
+
+      - name: Frame times, copy vs DMA-BUF
+        env:
+          FRAMES: ${{ inputs.frames }}
+        run: |
+          set -uo pipefail
+          case "$FRAMES" in *[!0-9]*|'') echo "invalid frames" >&2; exit 1 ;; esac
+          export ORB_WEBVIEW_HOST="$PWD/host/bin/orb-webview-host"
+          ./bins/bin/orb-desktop-native --bench-webview "$FRAMES" | tee bench.json
+          rc=${PIPESTATUS[0]}
+          { echo '### orb-desktop-native --bench-webview'; echo '```json'; cat bench.json; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          exit "$rc"

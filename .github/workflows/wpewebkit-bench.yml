@@ -14,7 +14,7 @@ on:
         type: string
         required: true
       frames:
-        description: "Frames per mode (1-2000)"
+        description: "Frames per mode (11-2000; the first 10 are warm-up)"
         type: string
         default: "240"
 
@@ -46,11 +46,14 @@ jobs:
           ORB_REF: ${{ inputs.orb_ref }}
         run: |
           set -euo pipefail
-          # Branch and tag names only: a bare commit could come from a fork of the repository.
-          case "$ORB_REF" in ''|*[!A-Za-z0-9._/-]*) echo "invalid orb_ref" >&2; exit 1 ;; esac
-          if printf '%s' "$ORB_REF" | grep -Eq '^[0-9a-f]{40}$'; then echo "orb_ref must be a branch or tag" >&2; exit 1; fi
-          rev="$(nix flake metadata --refresh --json "github:Th0rgal/orb?ref=$ORB_REF" | grep -o '"rev":"[0-9a-f]\{40\}"' | head -1 | cut -d'"' -f4)"
-          printf '%s' "$rev" | grep -Eq '^[0-9a-f]{40}$' || { echo "cannot resolve $ORB_REF" >&2; exit 1; }
+          # A branch or tag of Th0rgal/orb itself. GitHub resolves commits, abbreviated SHAs and
+          # refs/pull/N/head (fork code) through the same endpoint, so resolve against the
+          # repository's own heads and tags instead, peeling annotated tags.
+          case "$ORB_REF" in ''|refs/*|*[!A-Za-z0-9._/-]*) echo "invalid orb_ref" >&2; exit 1 ;; esac
+          refs="$(git ls-remote https://github.com/Th0rgal/orb "refs/heads/$ORB_REF" "refs/tags/$ORB_REF" "refs/tags/$ORB_REF^{}")"
+          rev="$(printf '%s\n' "$refs" | awk '$2 ~ /\^\{\}$/ {print $1; found=1; exit} END {}')"
+          [ -n "$rev" ] || rev="$(printf '%s\n' "$refs" | awk 'NF == 2 {print $1; exit}')"
+          printf '%s' "$rev" | grep -Eq '^[0-9a-f]{40}$' || { echo "$ORB_REF is not a branch or tag of Th0rgal/orb" >&2; exit 1; }
           pinned="github:Th0rgal/orb?rev=$rev"
           echo "Orb \`$ORB_REF\` = \`$rev\`" >> "$GITHUB_STEP_SUMMARY"
           # WebKit comes from the nightly; never start a multi-hour build here.
@@ -110,7 +113,7 @@ jobs:
         run: |
           set -u
           case "$FRAMES" in *[!0-9]*|'') echo "invalid frames" >&2; exit 1 ;; esac
-          [ "$FRAMES" -ge 1 ] && [ "$FRAMES" -le 2000 ] || { echo "frames must be 1-2000" >&2; exit 1; }
+          [ "$FRAMES" -ge 11 ] && [ "$FRAMES" -le 2000 ] || { echo "frames must be 11-2000 (the first 10 are warm-up)" >&2; exit 1; }
           set +e # report the result even when the benchmark fails
           work="$RUNNER_TEMP/wpe-bench"
           export ORB_WEBVIEW_HOST="$work/host/bin/orb-webview-host"
@@ -125,10 +128,19 @@ jobs:
             [ -s "$work/bench.err" ] && { echo '```'; tail -20 "$work/bench.err"; echo '```'; }; } >> "$GITHUB_STEP_SUMMARY"
           [ "$rc" -eq 0 ] || exit "$rc"
           # Both modes, the second a real DMA-BUF one, no errors, and a real pixel comparison.
-          json="$(cat "$work/bench.json")"
-          case "$json" in *'"mode":"copy"'*'"mode":"dmabuf"'*) ;; *) echo "::error::the benchmark did not measure both copy and DMA-BUF"; exit 1 ;; esac
-          case "$json" in *'"error"'*) echo "::error::a benchmark mode failed"; exit 1 ;; esac
-          case "$json" in *'"static_max_channel_delta":256'*) echo "::error::no pixel comparison"; exit 1 ;; esac
+          python3 - "$work/bench.json" <<'PY'
+          import json, sys
+          r = json.load(open(sys.argv[1]))
+          modes = [m.get("mode") for m in r.get("modes", [])]
+          errors = [m for m in r.get("modes", []) if "error" in m]
+          delta = r.get("static_max_channel_delta")
+          problems = []
+          if modes != ["copy", "dmabuf"]: problems.append(f"modes {modes}, expected copy then dmabuf")
+          if errors: problems.append(f"failed modes {errors}")
+          if not isinstance(delta, int) or not 0 <= delta <= 255: problems.append(f"no pixel comparison ({delta})")
+          if problems:
+              print("::error::" + "; ".join(problems)); sys.exit(1)
+          PY
 
       - name: Clean up
         if: always()

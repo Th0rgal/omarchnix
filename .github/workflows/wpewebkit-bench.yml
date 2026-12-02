@@ -9,11 +9,11 @@ on:
   workflow_dispatch:
     inputs:
       orb_ref:
-        description: "Th0rgal/orb branch, tag or 40-hex commit"
+        description: "Th0rgal/orb branch, tag or 40-hex commit that has --bench-webview"
         type: string
-        default: master
+        required: true
       frames:
-        description: "Frames per mode"
+        description: "Frames per mode (1-2000)"
         type: string
         default: "240"
 
@@ -39,34 +39,50 @@ jobs:
             echo '```'; } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Build orb-desktop-native and orb-webview-host
+        timeout-minutes: 120
         env:
           ORB_REF: ${{ inputs.orb_ref }}
         run: |
           set -euo pipefail
-          case "$ORB_REF" in *[!A-Za-z0-9._/-]*) echo "invalid orb_ref" >&2; exit 1 ;; esac
+          case "$ORB_REF" in ''|*[!A-Za-z0-9._/-]*) echo "invalid orb_ref" >&2; exit 1 ;; esac
           if printf '%s' "$ORB_REF" | grep -Eq '^[0-9a-f]{40}$'; then flake="github:Th0rgal/orb?rev=$ORB_REF"
           else flake="github:Th0rgal/orb?ref=$ORB_REF"; fi
+          # Resolve once: both builds and the summary use the same immutable revision.
+          rev="$(nix flake metadata --json "$flake" | grep -o '"rev":"[0-9a-f]\{40\}"' | head -1 | cut -d'"' -f4)"
+          printf '%s' "$rev" | grep -Eq '^[0-9a-f]{40}$' || { echo "cannot resolve $ORB_REF" >&2; exit 1; }
+          pinned="github:Th0rgal/orb?rev=$rev"
+          echo "Orb \`$ORB_REF\` = \`$rev\`" >> "$GITHUB_STEP_SUMMARY"
           # dgx-spark also serves inference: one job, 16 of its 20 cores.
-          nix build "$flake#packages.aarch64-linux.orb-desktop-bins" --max-jobs 1 --cores 16 --out-link bins -L
-          nix build "$flake#packages.aarch64-linux.orb-webview-host" --max-jobs 1 --cores 16 --out-link host -L
+          nix build "$pinned#packages.aarch64-linux.orb-desktop-bins" --max-jobs 1 --cores 16 --out-link bins -L
+          nix build "$pinned#packages.aarch64-linux.orb-webview-host" --max-jobs 1 --cores 16 --out-link host -L
+          # An Orb without the benchmark would start the desktop app instead.
+          grep -aq -- '--bench-webview' bins/bin/orb-desktop-native || { echo "this Orb revision has no --bench-webview" >&2; exit 1; }
 
       - name: End-to-end test on the GPU
+        timeout-minutes: 10
         run: |
-          set -uo pipefail
+          set -u
+          set +e # report the log even when the test fails
           export ORB_WEBVIEW_HOST="$PWD/host/bin/orb-webview-host"
-          ./host/bin/test-webview-host | tee e2e.log
-          rc=${PIPESTATUS[0]}
+          ./host/bin/test-webview-host > e2e.log 2>&1
+          rc=$?
+          cat e2e.log
           { echo '### test-webview-host (real GPU)'; echo '```'; cat e2e.log; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
           exit "$rc"
 
       - name: Frame times, copy vs DMA-BUF
+        timeout-minutes: 20
         env:
           FRAMES: ${{ inputs.frames }}
         run: |
-          set -uo pipefail
+          set -u
           case "$FRAMES" in *[!0-9]*|'') echo "invalid frames" >&2; exit 1 ;; esac
+          [ "$FRAMES" -ge 1 ] && [ "$FRAMES" -le 2000 ] || { echo "frames must be 1-2000" >&2; exit 1; }
+          set +e # report the result even when the benchmark fails
           export ORB_WEBVIEW_HOST="$PWD/host/bin/orb-webview-host"
-          ./bins/bin/orb-desktop-native --bench-webview "$FRAMES" | tee bench.json
-          rc=${PIPESTATUS[0]}
-          { echo '### orb-desktop-native --bench-webview'; echo '```json'; cat bench.json; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          ./bins/bin/orb-desktop-native --bench-webview "$FRAMES" > bench.json 2> bench.err
+          rc=$?
+          cat bench.json bench.err
+          { echo '### orb-desktop-native --bench-webview'; echo '```json'; cat bench.json; echo '```'
+            [ -s bench.err ] && { echo '```'; tail -20 bench.err; echo '```'; }; } >> "$GITHUB_STEP_SUMMARY"
           exit "$rc"

@@ -80,6 +80,13 @@ let
     inherit version pnpmDeps;
     src = "${orbSrc}/orb";
 
+    # Build stamp for Orb's version-skew notice (orb docs/specs/version-skew.md). Without it
+    # the bundle says "dev" and never warns that it is behind Core (30 Nov 2026: 15 commits
+    # behind, nothing shown). A `github:` input has no revCount; Core then counts the distance.
+    ORB_BUILD_ID = orbSrc.rev or "dev";
+    ORB_BUILD_TIME = toString (orbSrc.lastModified or "");
+    ORB_BUILD_COMMITS = toString (orbSrc.revCount or "");
+
     nativeBuildInputs = [
       nodejs
       pnpm

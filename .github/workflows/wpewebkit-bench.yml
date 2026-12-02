@@ -1,0 +1,155 @@
+name: wpewebkit bench
+
+# On-demand measurements of Orb's out-of-process WPE web view on dgx-spark's GPU, outside the Nix
+# build sandbox (docs/ui/leanui-wpe.md, P2): `orb-desktop-native --bench-webview` (frame times with
+# the memfd copy and with DMA-BUF import, and the pixel delta between them) and the end-to-end test
+# with a real GPU, where WebKit hands out DMA-BUFs. The job fails unless the GPU path was really
+# used: at least one DMA-BUF frame in the test, and a clean dmabuf mode in the benchmark.
+
+on:
+  workflow_dispatch:
+    inputs:
+      orb_ref:
+        description: "Th0rgal/orb branch or tag that has --bench-webview"
+        type: string
+        required: true
+      frames:
+        description: "Frames per mode (11-2000; the first 10 are warm-up)"
+        type: string
+        default: "240"
+
+permissions:
+  contents: read
+
+jobs:
+  spark:
+    if: github.repository == 'Th0rgal/omarchnix'
+    runs-on: [self-hosted, linux, arm64, spark]
+    timeout-minutes: 90
+    concurrency:
+      group: wpewebkit-bench
+      cancel-in-progress: false
+    steps:
+      - name: GPU and graphics stack
+        run: |
+          set -u
+          { echo '### GPU'; echo '```'
+            ls -l /dev/dri 2>&1 | head -10 || true
+            ls /usr/share/vulkan/icd.d /etc/vulkan/icd.d /usr/share/glvnd/egl_vendor.d 2>&1 || true
+            ls -d /usr/lib/*-linux-gnu/gbm 2>&1 || true
+            nvidia-smi --query-gpu=name,driver_version,utilization.gpu,memory.used --format=csv 2>&1 || true
+            echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Build orb-desktop-native and orb-webview-host
+        timeout-minutes: 60
+        env:
+          ORB_REF: ${{ inputs.orb_ref }}
+        run: |
+          set -euo pipefail
+          # A branch or tag of Th0rgal/orb itself. GitHub resolves commits, abbreviated SHAs and
+          # refs/pull/N/head (fork code) through the same endpoint, so resolve against the
+          # repository's own heads and tags instead, peeling annotated tags.
+          case "$ORB_REF" in ''|refs/*|*[!A-Za-z0-9._/-]*) echo "invalid orb_ref" >&2; exit 1 ;; esac
+          refs="$(git ls-remote https://github.com/Th0rgal/orb "refs/heads/$ORB_REF" "refs/tags/$ORB_REF" "refs/tags/$ORB_REF^{}")"
+          rev="$(printf '%s\n' "$refs" | awk '$2 ~ /\^\{\}$/ {print $1; found=1; exit} END {}')"
+          [ -n "$rev" ] || rev="$(printf '%s\n' "$refs" | awk 'NF == 2 {print $1; exit}')"
+          printf '%s' "$rev" | grep -Eq '^[0-9a-f]{40}$' || { echo "$ORB_REF is not a branch or tag of Th0rgal/orb" >&2; exit 1; }
+          pinned="github:Th0rgal/orb?rev=$rev"
+          echo "Orb \`$ORB_REF\` = \`$rev\`" >> "$GITHUB_STEP_SUMMARY"
+          # WebKit comes from the nightly; never start a multi-hour build here.
+          webkit="$(nix eval --raw "$pinned#packages.aarch64-linux.wpewebkit.outPath")"
+          nix path-info "$webkit" >/dev/null 2>&1 || { echo "WebKit $webkit is not built yet: run wpewebkit-nightly for this ref first" >&2; exit 1; }
+          work="$RUNNER_TEMP/wpe-bench"; rm -rf "$work"; mkdir -p "$work"
+          # dgx-spark also serves inference: one job, 16 of its 20 cores.
+          nix build "$pinned#packages.aarch64-linux.orb-desktop-bins" --max-jobs 1 --cores 16 --out-link "$work/bins" -L
+          nix build "$pinned#packages.aarch64-linux.orb-webview-host" --max-jobs 1 --cores 16 --out-link "$work/host" -L
+          # The NVIDIA Vulkan ICD (libGLX_nvidia) needs libX11 and libXext: Nix's, from Orb's nixpkgs,
+          # since Nix's glibc never searches the host's /usr/lib.
+          nix build --inputs-from "$pinned" nixpkgs#xorg.libX11.out nixpkgs#xorg.libXext.out --max-jobs 1 --cores 16 --out-link "$work/x11"
+          # An Orb without the benchmark would start the desktop app instead.
+          grep -aq -- '--bench-webview' "$work/bins/bin/orb-desktop-native" || { echo "this Orb revision has no --bench-webview" >&2; exit 1; }
+
+      - name: Expose the host's NVIDIA driver to the Nix binaries
+        run: |
+          set -u
+          # nixGL-style: a directory with only the driver's own libraries, plus its ICD, EGL vendor
+          # and GBM backend files, so Nix-built Vulkan, EGL and GBM load it without pulling in the
+          # host's other libraries.
+          drv="$RUNNER_TEMP/wpe-bench/driver"; mkdir -p "$drv"
+          for d in /usr/lib/aarch64-linux-gnu /usr/lib64 /usr/lib; do
+            for f in "$d"/libnvidia-*.so* "$d"/libEGL_nvidia.so* "$d"/libGLX_nvidia.so* "$d"/libcuda.so* "$d"/libnvcuvid.so*; do
+              [ -e "$f" ] && ln -sf "$f" "$drv/" || true
+            done
+          done
+          icd="$(ls /usr/share/vulkan/icd.d/nvidia_icd*.json /etc/vulkan/icd.d/nvidia_icd*.json 2>/dev/null | head -1)"
+          egl="$(ls /usr/share/glvnd/egl_vendor.d/*nvidia*.json 2>/dev/null | head -1)"
+          gbm="$(ls -d /usr/lib/aarch64-linux-gnu/gbm 2>/dev/null | head -1)"
+          # Fail here rather than let a software Vulkan device stand in for the GPU.
+          [ -n "$icd" ] && ls "$drv"/libGLX_nvidia.so* >/dev/null 2>&1 || { echo "::error::no NVIDIA Vulkan driver (icd: ${icd:-none})"; exit 1; }
+          {
+            echo "LD_LIBRARY_PATH=$drv:$RUNNER_TEMP/wpe-bench/x11/lib:$RUNNER_TEMP/wpe-bench/x11-1/lib"
+            [ -n "$icd" ] && echo "VK_ICD_FILENAMES=$icd"
+            [ -n "$egl" ] && echo "__EGL_VENDOR_LIBRARY_FILENAMES=$egl"
+            [ -n "$gbm" ] && echo "GBM_BACKENDS_PATH=$gbm"
+            mkdir -p "$RUNNER_TEMP/wpe-bench/run" && chmod 700 "$RUNNER_TEMP/wpe-bench/run"
+            echo "XDG_RUNTIME_DIR=$RUNNER_TEMP/wpe-bench/run"
+          } >> "$GITHUB_ENV"
+          { echo '### Driver'; echo '```'; echo "libs: $(ls "$drv" | wc -l)  icd: ${icd:-none}  egl: ${egl:-none}  gbm: ${gbm:-none}"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: End-to-end test on the GPU
+        timeout-minutes: 10
+        run: |
+          set -u
+          set +e # report the log even when the test fails
+          work="$RUNNER_TEMP/wpe-bench"
+          export ORB_WEBVIEW_HOST="$work/host/bin/orb-webview-host"
+          "$work/host/bin/test-webview-host" > "$work/e2e.log" 2>&1
+          rc=$?
+          cat "$work/e2e.log"
+          { echo '### test-webview-host (GPU)'; echo '```'; cat "$work/e2e.log"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          [ "$rc" -eq 0 ] || exit "$rc"
+          # Passing on the SHM fallback would not prove anything about the GPU path.
+          grep -Eq 'DMA-BUF [1-9]' "$work/e2e.log" || { echo "::error::WebKit sent no DMA-BUF frame: the GPU path was not used"; exit 1; }
+
+      - name: Frame times, copy vs DMA-BUF
+        timeout-minutes: 15
+        env:
+          FRAMES: ${{ inputs.frames }}
+        run: |
+          set -u
+          case "$FRAMES" in *[!0-9]*|'') echo "invalid frames" >&2; exit 1 ;; esac
+          [ "$FRAMES" -ge 11 ] && [ "$FRAMES" -le 2000 ] || { echo "frames must be 11-2000 (the first 10 are warm-up)" >&2; exit 1; }
+          set +e # report the result even when the benchmark fails
+          work="$RUNNER_TEMP/wpe-bench"
+          export ORB_WEBVIEW_HOST="$work/host/bin/orb-webview-host"
+          gpu() { nvidia-smi --query-gpu=utilization.gpu,memory.used --format=csv,noheader 2>/dev/null || echo n/a; }
+          before="$(gpu)"
+          "$work/bins/bin/orb-desktop-native" --bench-webview "$FRAMES" > "$work/bench.json" 2> "$work/bench.err" &
+          pid=$!
+          sleep 3; during="$(gpu)" # sampled while the benchmark runs
+          wait "$pid"; rc=$?
+          cat "$work/bench.json" "$work/bench.err"
+          { echo '### orb-desktop-native --bench-webview'; echo "GPU load before: $before, during: $during"
+            echo '```json'; cat "$work/bench.json"; echo '```'
+            [ -s "$work/bench.err" ] && { echo '```'; tail -20 "$work/bench.err"; echo '```'; }; } >> "$GITHUB_STEP_SUMMARY"
+          [ "$rc" -eq 0 ] || exit "$rc"
+          # Both modes, the second a real DMA-BUF one, no errors, and a real pixel comparison.
+          python3 - "$work/bench.json" <<'PY'
+          import json, sys
+          r = json.load(open(sys.argv[1]))
+          modes = [m.get("mode") for m in r.get("modes", [])]
+          errors = [m for m in r.get("modes", []) if "error" in m]
+          delta = r.get("static_max_channel_delta")
+          problems = []
+          if modes != ["copy", "dmabuf"]: problems.append(f"modes {modes}, expected copy then dmabuf")
+          if "llvmpipe" in str(r.get("device", "")).lower() or not r.get("dmabuf_import"):
+              problems.append(f"device {r.get('device')!r} (import {r.get('dmabuf_import')}) is not the GPU")
+          if errors: problems.append(f"failed modes {errors}")
+          if not isinstance(delta, int) or not 0 <= delta <= 255: problems.append(f"no pixel comparison ({delta})")
+          if problems:
+              print("::error::" + "; ".join(problems)); sys.exit(1)
+          PY
+
+      - name: Clean up
+        if: always()
+        run: rm -rf "$RUNNER_TEMP/wpe-bench"

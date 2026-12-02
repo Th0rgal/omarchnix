@@ -63,6 +63,9 @@ jobs:
           # dgx-spark also serves inference: one job, 16 of its 20 cores.
           nix build "$pinned#packages.aarch64-linux.orb-desktop-bins" --max-jobs 1 --cores 16 --out-link "$work/bins" -L
           nix build "$pinned#packages.aarch64-linux.orb-webview-host" --max-jobs 1 --cores 16 --out-link "$work/host" -L
+          # The NVIDIA Vulkan ICD (libGLX_nvidia) needs libX11 and libXext: Nix's, from Orb's nixpkgs,
+          # since Nix's glibc never searches the host's /usr/lib.
+          nix build --inputs-from "$pinned" nixpkgs#xorg.libX11.out nixpkgs#xorg.libXext.out --max-jobs 1 --cores 16 --out-link "$work/x11"
           # An Orb without the benchmark would start the desktop app instead.
           grep -aq -- '--bench-webview' "$work/bins/bin/orb-desktop-native" || { echo "this Orb revision has no --bench-webview" >&2; exit 1; }
 
@@ -81,8 +84,10 @@ jobs:
           icd="$(ls /usr/share/vulkan/icd.d/nvidia_icd*.json /etc/vulkan/icd.d/nvidia_icd*.json 2>/dev/null | head -1)"
           egl="$(ls /usr/share/glvnd/egl_vendor.d/*nvidia*.json 2>/dev/null | head -1)"
           gbm="$(ls -d /usr/lib/aarch64-linux-gnu/gbm 2>/dev/null | head -1)"
+          # Fail here rather than let a software Vulkan device stand in for the GPU.
+          [ -n "$icd" ] && ls "$drv"/libGLX_nvidia.so* >/dev/null 2>&1 || { echo "::error::no NVIDIA Vulkan driver (icd: ${icd:-none})"; exit 1; }
           {
-            echo "LD_LIBRARY_PATH=$drv"
+            echo "LD_LIBRARY_PATH=$drv:$RUNNER_TEMP/wpe-bench/x11/lib:$RUNNER_TEMP/wpe-bench/x11-1/lib"
             [ -n "$icd" ] && echo "VK_ICD_FILENAMES=$icd"
             [ -n "$egl" ] && echo "__EGL_VENDOR_LIBRARY_FILENAMES=$egl"
             [ -n "$gbm" ] && echo "GBM_BACKENDS_PATH=$gbm"
@@ -119,11 +124,12 @@ jobs:
           export ORB_WEBVIEW_HOST="$work/host/bin/orb-webview-host"
           gpu() { nvidia-smi --query-gpu=utilization.gpu,memory.used --format=csv,noheader 2>/dev/null || echo n/a; }
           before="$(gpu)"
-          "$work/bins/bin/orb-desktop-native" --bench-webview "$FRAMES" > "$work/bench.json" 2> "$work/bench.err"
-          rc=$?
-          after="$(gpu)"
+          "$work/bins/bin/orb-desktop-native" --bench-webview "$FRAMES" > "$work/bench.json" 2> "$work/bench.err" &
+          pid=$!
+          sleep 3; during="$(gpu)" # sampled while the benchmark runs
+          wait "$pid"; rc=$?
           cat "$work/bench.json" "$work/bench.err"
-          { echo '### orb-desktop-native --bench-webview'; echo "GPU load before: $before, after: $after"
+          { echo '### orb-desktop-native --bench-webview'; echo "GPU load before: $before, during: $during"
             echo '```json'; cat "$work/bench.json"; echo '```'
             [ -s "$work/bench.err" ] && { echo '```'; tail -20 "$work/bench.err"; echo '```'; }; } >> "$GITHUB_STEP_SUMMARY"
           [ "$rc" -eq 0 ] || exit "$rc"
@@ -136,6 +142,8 @@ jobs:
           delta = r.get("static_max_channel_delta")
           problems = []
           if modes != ["copy", "dmabuf"]: problems.append(f"modes {modes}, expected copy then dmabuf")
+          if "llvmpipe" in str(r.get("device", "")).lower() or not r.get("dmabuf_import"):
+              problems.append(f"device {r.get('device')!r} (import {r.get('dmabuf_import')}) is not the GPU")
           if errors: problems.append(f"failed modes {errors}")
           if not isinstance(delta, int) or not 0 <= delta <= 255: problems.append(f"no pixel comparison ({delta})")
           if problems:

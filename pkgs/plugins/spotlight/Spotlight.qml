@@ -442,10 +442,32 @@ Item {
     }
   }
 
+  property string lastDesktopIdsKey: ""
+
+  function desktopIdsKey() {
+    var vals = DesktopEntries.applications.values || []
+    var ids = []
+    for (var i = 0; i < vals.length; i++) {
+      if (vals[i] && vals[i].id) ids.push(String(vals[i].id))
+    }
+    ids.sort()
+    return ids.join("\n")
+  }
+
+  Timer {
+    id: iconScanDebounce
+    interval: 1500
+    onTriggered: if (!iconScanProc.running) iconScanProc.running = true
+  }
+
   Connections {
     target: DesktopEntries.applications
     function onValuesChanged() {
-      if (!iconScanProc.running) iconScanProc.running = true
+      var key = root.desktopIdsKey()
+      if (key !== root.lastDesktopIdsKey || Object.keys(root.iconIndex).length === 0) {
+        root.lastDesktopIdsKey = key
+        iconScanDebounce.restart()
+      }
       if (root.opened && root.showResults) root.rebuildResults()
     }
   }

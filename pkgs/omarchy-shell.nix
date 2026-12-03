@@ -533,13 +533,37 @@ pkgs.runCommandCC "omarchy-shell"
         --prefix XDG_DATA_DIRS : "${pkgs.gsettings-desktop-schemas}/share"
     done
 
-    makeWrapper "${pkgs.quickshell}/bin/quickshell" "$out/bin/quickshell" \
-      --prefix GI_TYPELIB_PATH : "${pkgs.glib.out}/lib/girepository-1.0" \
-      --prefix QT_PLUGIN_PATH : "${pkgs.qt6.qtimageformats}/lib/qt-6/plugins"
+    # Strip non-existent XDG_DATA_DIRS entries before starting Quickshell:
+    # DesktopEntries falls back to watching the nearest existing ancestor
+    # (e.g. $HOME or /nix for missing Nix profile paths), causing every
+    # $HOME metadata touch to fire valuesChanged() and rescan icons/apps.
+    write_qs_wrapper() {
+      local target="$1" dest="$2"
+      cat > "$dest" <<EOF
+#!${pkgs.bash}/bin/bash
+export GI_TYPELIB_PATH="${pkgs.glib.out}/lib/girepository-1.0\''${GI_TYPELIB_PATH:+:\$GI_TYPELIB_PATH}"
+export QT_PLUGIN_PATH="${pkgs.qt6.qtimageformats}/lib/qt-6/plugins\''${QT_PLUGIN_PATH:+:\$QT_PLUGIN_PATH}"
+EOF
+      cat >> "$dest" <<'QSWRAP'
+if [ -n "''${XDG_DATA_DIRS:-}" ]; then
+  _qs_xdg=""
+  _qs_ifs="$IFS"
+  IFS=":"
+  for _qs_d in $XDG_DATA_DIRS; do
+    [ -n "$_qs_d" ] && [ -d "$_qs_d" ] && _qs_xdg="''${_qs_xdg:+$_qs_xdg:}$_qs_d"
+  done
+  IFS="$_qs_ifs"
+  [ -n "$_qs_xdg" ] && export XDG_DATA_DIRS="$_qs_xdg"
+  unset _qs_xdg _qs_ifs _qs_d
+fi
+QSWRAP
+      printf 'exec %q "$@"\n' "$target" >> "$dest"
+      chmod +x "$dest"
+    }
+
+    write_qs_wrapper "${pkgs.quickshell}/bin/quickshell" "$out/bin/quickshell"
     if [ -x "${pkgs.quickshell}/bin/qs" ]; then
-      makeWrapper "${pkgs.quickshell}/bin/qs" "$out/bin/qs" \
-        --prefix GI_TYPELIB_PATH : "${pkgs.glib.out}/lib/girepository-1.0" \
-        --prefix QT_PLUGIN_PATH : "${pkgs.qt6.qtimageformats}/lib/qt-6/plugins"
+      write_qs_wrapper "${pkgs.quickshell}/bin/qs" "$out/bin/qs"
     else
       ln -s "$out/bin/quickshell" "$out/bin/qs"
     fi

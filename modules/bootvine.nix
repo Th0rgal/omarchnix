@@ -15,6 +15,7 @@ let
   autostart = desktop.autostartTty or { enable = false; };
 in
 {
+  disabledModules = [ "services/system/bootvine.nix" ];
   imports = [ "${bootvineSrc}/nix/nixos-module.nix" ];
 
   options.omarchnix.boot.bootvine = {

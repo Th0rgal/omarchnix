@@ -585,6 +585,14 @@ stdenv.mkDerivation {
       --set-default NIX_SSL_CERT_FILE "${cacert}/etc/ssl/certs/ca-bundle.crt" \
       --set ORB_UI_ROOT "$out/share/orb" \
       --run ${lib.escapeShellArg ''
+        if [ -n "''${ORB_DEBUG:-}" ] && [ "''${ORB_DEBUG}" != "0" ]; then
+          if [ -z "''${WEBKIT_INSPECTOR_HTTP_SERVER:-}" ] && [ -z "''${WEBKIT_INSPECTOR_SERVER:-}" ]; then
+            export WEBKIT_INSPECTOR_HTTP_SERVER="127.0.0.1:9229"
+          fi
+          if [ "''${ORB_DEBUG_FPS:-0}" != "0" ]; then
+            export WEBKIT_SHOW_FPS=1
+          fi
+        fi
         ${lib.optionalString hasHybridSidebar ''
           if [ "$#" -eq 0 ] && [ "''${ORB_DEFAULT_UI:-}" = hybrid ]; then set -- --leanui-hybrid; fi
         ''}

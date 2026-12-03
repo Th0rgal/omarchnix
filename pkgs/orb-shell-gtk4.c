@@ -140,7 +140,8 @@ static void emit_zoom(GtkGesture *g, int ph, double scale, WebKitWebView *wv) {
 static void on_zoom_begin(GtkGesture *g, GdkEventSequence *s, gpointer ud) { (void)s; emit_zoom(g, 0, 1.0, WEBKIT_WEB_VIEW(ud)); }
 static void on_zoom_scale(GtkGestureZoom *z, double sc, gpointer ud) { emit_zoom(GTK_GESTURE(z), 1, sc, WEBKIT_WEB_VIEW(ud)); }
 static void on_win_active(GObject *w, GParamSpec *p, gpointer ud) { (void)p; webkit_web_view_evaluate_javascript(WEBKIT_WEB_VIEW(ud), gtk_window_is_active(GTK_WINDOW(w)) ? "document.documentElement&&(document.documentElement.dataset.windowFocused='true')" : "document.documentElement&&(document.documentElement.dataset.windowFocused='false')", -1, NULL, NULL, NULL, NULL, NULL); }
-static gboolean on_context_menu(void) { return TRUE; } /* Orb draws its own menus; suppress WebKit Back/Forward/Reload. */
+static int orb_debug_enabled(void) { const char *d = getenv("ORB_DEBUG"); return d && *d && strcmp(d, "0") != 0; }
+static gboolean on_context_menu(void) { return orb_debug_enabled() ? FALSE : TRUE; } /* Orb draws its own menus; allow Inspector when ORB_DEBUG=1. */
 static gboolean on_perm_req(WebKitWebView *wv, WebKitPermissionRequest *req, gpointer ud) {
     (void)ud; if (!is_confined_shell_uri(webkit_web_view_get_uri(wv)) || !WEBKIT_IS_USER_MEDIA_PERMISSION_REQUEST(req)) return FALSE;
     WebKitUserMediaPermissionRequest *um = WEBKIT_USER_MEDIA_PERMISSION_REQUEST(req);
@@ -198,7 +199,20 @@ int main(int argc, char **argv) {
     WebKitUserScript *script = webkit_user_script_new(init_js, WEBKIT_USER_CONTENT_INJECT_TOP_FRAME, WEBKIT_USER_SCRIPT_INJECT_AT_DOCUMENT_START, NULL, NULL);
     WebKitUserStyleSheet *idle_css = webkit_user_style_sheet_new("html[data-window-focused=\"false\"] *,html[data-window-focused=\"false\"] *::before,html[data-window-focused=\"false\"] *::after{animation-play-state:paused !important;transition:none !important;caret-color:transparent !important;}", WEBKIT_USER_CONTENT_INJECT_ALL_FRAMES, WEBKIT_USER_STYLE_LEVEL_USER, NULL, NULL);
     webkit_user_content_manager_add_script(ucm, script); webkit_user_content_manager_add_style_sheet(ucm, idle_css); webkit_user_script_unref(script); webkit_user_style_sheet_unref(idle_css);
+    if (orb_debug_enabled()) {
+        static const char prof_js[] =
+            "(() => { window.__ORB_DEBUG__ = true; let raf = 0, mut = 0, ev = 0, byEv = {}, t0 = performance.now();\n"
+            "  const _raf = window.requestAnimationFrame.bind(window); window.requestAnimationFrame = (cb) => { raf++; return _raf(cb); };\n"
+            "  const _emit = window.__ORB_EMIT__; if (typeof _emit === 'function') window.__ORB_EMIT__ = (n, p) => { ev++; byEv[n] = (byEv[n] || 0) + 1; return _emit(n, p); };\n"
+            "  const mo = new MutationObserver((l) => { mut += l.length; });\n"
+            "  window.addEventListener('DOMContentLoaded', () => { if (document.documentElement) mo.observe(document.documentElement, { subtree: true, childList: true, attributes: true, characterData: true }); }, { once: true });\n"
+            "  const snap = (reset = false) => { const dt = Math.max(0.001, (performance.now() - t0) / 1000); const out = { sec: +dt.toFixed(2), raf_per_s: +(raf / dt).toFixed(2), mut_per_s: +(mut / dt).toFixed(2), sse_per_s: +(ev / dt).toFixed(2), focused: document.documentElement?.dataset?.windowFocused, top_events: Object.entries(byEv).sort((a, b) => b[1] - a[1]).slice(0, 8) }; if (reset) { raf = mut = ev = 0; byEv = {}; t0 = performance.now(); } return out; };\n"
+            "  window.__ORB_PROF__ = { snapshot: snap, log: (ms = 5000) => { snap(true); setTimeout(() => console.log('[ORB_PROF]', JSON.stringify(snap(false))), ms); } }; })();\n";
+        WebKitUserScript *ps = webkit_user_script_new(prof_js, WEBKIT_USER_CONTENT_INJECT_TOP_FRAME, WEBKIT_USER_SCRIPT_INJECT_AT_DOCUMENT_START, NULL, NULL);
+        webkit_user_content_manager_add_script(ucm, ps); webkit_user_script_unref(ps);
+    }
     WebKitSettings *wks = webkit_settings_new(); webkit_settings_set_hardware_acceleration_policy(wks, WEBKIT_HARDWARE_ACCELERATION_POLICY_ALWAYS); g_object_set(wks, "enable-media-stream", TRUE, "enable-webaudio", TRUE, "media-playback-requires-user-gesture", FALSE, NULL);
+    if (orb_debug_enabled()) g_object_set(wks, "enable-developer-extras", TRUE, "enable-write-console-messages-to-stdout", TRUE, NULL);
     GtkWidget *wv = g_object_new(WEBKIT_TYPE_WEB_VIEW, "web-context", ctx, "network-session", webkit_network_session_get_default(), "settings", wks, "user-content-manager", ucm, NULL);
     g_object_unref(ctx); g_object_unref(wks); g_object_unref(ucm); webkit_web_view_set_background_color(WEBKIT_WEB_VIEW(wv), &(GdkRGBA){ 0, 0, 0, 0 });
     GtkGesture *zoom = gtk_gesture_zoom_new(); gtk_event_controller_set_propagation_phase(GTK_EVENT_CONTROLLER(zoom), GTK_PHASE_CAPTURE); g_signal_connect(zoom, "begin", G_CALLBACK(on_zoom_begin), wv); g_signal_connect(zoom, "scale-changed", G_CALLBACK(on_zoom_scale), wv); gtk_widget_add_controller(wv, GTK_EVENT_CONTROLLER(zoom));

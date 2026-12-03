@@ -535,6 +535,18 @@ in
         };
       };
 
+      # Enable NetworkManager connectivity / captive-portal probing so both
+      # NetworkManager (`ConnectivityCheckAvailable/Enabled`) and the Omarchy
+      # status bar network panel reliably detect captive portals.
+      networking.networkmanager.settings.connectivity =
+        lib.mkIf config.networking.networkmanager.enable
+          {
+            enabled = lib.mkDefault true;
+            uri = lib.mkDefault "http://nmcheck.gnome.org/check_network_status.txt";
+            response = lib.mkDefault "NetworkManager is online";
+            interval = lib.mkDefault 60;
+          };
+
       environment.variables.EDITOR = "hx";
       programs.zsh.enable = lib.mkDefault true;
 

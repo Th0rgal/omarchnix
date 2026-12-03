@@ -305,14 +305,15 @@
       "inputs": {
         "nixpkgs": [
           "nixpkgs"
-        ]
+        ],
+        "nixpkgs-wpe": "nixpkgs-wpe"
       },
       "locked": {
-        "lastModified": 1796027640,
-        "narHash": "sha256-mGRC+LUGugw7UlwZJO+lSssyeJzKWj0U6oG/TeGrHa8=",
+        "lastModified": 1796258156,
+        "narHash": "sha256-ZvhpLtz45Utw4BZ7SlwVYtdGO7wryta738sm3AF3ki0=",
         "owner": "Th0rgal",
         "repo": "orb",
-        "rev": "9c7c16ce489f15ae456c987d92904124040c4827",
+        "rev": "5a18433435767c8921b844aa14f0dc792b9ac71c",
         "type": "github"
       },
       "original": {
@@ -415,6 +416,22 @@
         "owner": "Th0rgal",
         "repo": "turbo-lean",
         "rev": "f240450af444a302a0e02d5a5f8af00351089386",
+        "type": "github"
+      }
+    },
+    "nixpkgs-wpe": {
+      "locked": {
+        "lastModified": 1793540411,
+        "narHash": "sha256-fiPJ88izTVucjeo2EQ3jk4aWmLg03I1D4vxnX2QjEgE=",
+        "owner": "NixOS",
+        "repo": "nixpkgs",
+        "rev": "0bb2eedc20e4739f29e8045034f2828ad7054f8f",
+        "type": "github"
+      },
+      "original": {
+        "owner": "NixOS",
+        "repo": "nixpkgs",
+        "rev": "0bb2eedc20e4739f29e8045034f2828ad7054f8f",
         "type": "github"
       }
     }

@@ -1117,6 +1117,71 @@ in
             hl.dispatch(hl.dsp.exec_cmd(${builtins.toJSON "${foot} --app-id=foot-scratchpad"}))
           end
         end)
+
+        -- Chromium / Helium screen-sharing indicator ("<site> is sharing your screen.")
+        -- implements its "Hide" button via `xdg_toplevel_set_minimized`, which Hyprland
+        -- ignores by default. Move it silently to `special:hidden` on minimize so "Hide"
+        -- hides the bar without stopping screen sharing.
+        local function is_sharing_indicator(w)
+          if not w then return false end
+          local title = tostring(w.title or w.initial_title or "")
+          return title:find("is sharing your screen", 1, true) ~= nil
+            or title:find("is sharing a window", 1, true) ~= nil
+            or title:find("is sharing a tab", 1, true) ~= nil
+            or title:find("partage votre écran", 1, true) ~= nil
+            or title:find("partage une fenêtre", 1, true) ~= nil
+            or title:find("partage un onglet", 1, true) ~= nil
+        end
+
+        hl.on("window.open", function(ev)
+          local w = ev and (ev.window or ev)
+          if not w or not is_sharing_indicator(w) then return end
+          local mon = w.monitor or hl.get_active_monitor()
+          if not mon then return end
+          local scale = (mon.scale and mon.scale > 0) and mon.scale or 1
+          local mon_w = math.floor((mon.width or 0) / scale)
+          local mon_h = math.floor((mon.height or 0) / scale)
+          local win_w = (w.size and w.size.x) or 416
+          local win_h = (w.size and w.size.y) or 60
+          local tx = (mon.x or 0) + math.floor((mon_w - win_w) / 2)
+          local ty = (mon.y or 0) + mon_h - win_h - 24
+          hl.dispatch(hl.dsp.window.move({
+            x = tx,
+            y = ty,
+            relative = false,
+            window = "address:" .. tostring(w.address),
+          }))
+        end)
+
+        hl.on("window.minimize", function(ev, minimized)
+          local w = ev and (ev.window or ev)
+          if not w or not is_sharing_indicator(w) then return end
+          local state = minimized
+          if state == nil and type(ev) == "table" and ev.minimized ~= nil then
+            state = ev.minimized
+          end
+          local addr = "address:" .. tostring(w.address)
+          if state == false then
+            local mon = hl.get_active_monitor()
+            local ws = mon and mon.active_workspace
+            if ws then
+              hl.dispatch(hl.dsp.window.move({
+                workspace = tostring(ws.id),
+                follow = false,
+                window = addr,
+              }))
+            end
+            return
+          end
+          if w.pinned then
+            hl.dispatch(hl.dsp.window.pin({ window = addr }))
+          end
+          hl.dispatch(hl.dsp.window.move({
+            workspace = "special:hidden",
+            follow = false,
+            window = addr,
+          }))
+        end)
       '')
     ];
 
@@ -1480,6 +1545,19 @@ in
           center = true;
           stay_focused = true;
           size = "620 440";
+        }
+        {
+          name = "browser-sharing-indicator";
+          match = {
+            title = "^.*(is sharing (your screen|a window|a tab)|partage (votre écran|une fenêtre|un onglet)).*$";
+          };
+          float = true;
+          border_size = 0;
+          no_shadow = true;
+          no_blur = true;
+          no_dim = true;
+          no_initial_focus = true;
+          rounding = 0;
         }
         {
           name = "orb-vibrancy";

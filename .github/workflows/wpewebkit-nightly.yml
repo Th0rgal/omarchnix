@@ -173,26 +173,31 @@ jobs:
           { echo '```'; cat e2e/log; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Screenshot parity, GTK shell vs --leanui-wpe
+        id: parity
         # Orb's `orb-wpe-parity` (docs/ui/leanui-wpe.md, P3) runs both shells under a headless
         # Weston in the build sandbox and records their captures and per-region pixel deltas.
         # dgx-spark only: it already holds WebKit, and the desktop's Lean build would take hours
-        # on a hosted runner. Skipped for refs that predate it.
+        # on a hosted runner. Skipped only for refs that predate it; any other failure fails.
         if: matrix.system == 'aarch64-linux'
         run: |
           set -euo pipefail
-          attr="${{ steps.drv.outputs.flake }}#packages.${{ matrix.system }}.orb-wpe-parity"
-          if ! nix eval --raw "$attr.drvPath" >/dev/null 2>&1; then
+          # The runner is persistent: never let an earlier run's captures reach this one.
+          rm -rf parity parity-out
+          pkgs="${{ steps.drv.outputs.flake }}#packages.${{ matrix.system }}"
+          has=$(nix eval --json "$pkgs" --apply 'ps: ps ? orb-wpe-parity')
+          if [ "$has" != true ]; then
             echo "No orb-wpe-parity at this ref: captures skipped." >> "$GITHUB_STEP_SUMMARY"
             exit 0
           fi
-          rm -rf parity parity-out
+          attr="$pkgs.orb-wpe-parity"
           nix store delete "$(nix eval --raw "$attr.outPath")" >/dev/null 2>&1 || true
           nix build "$attr" --max-jobs 2 --cores 8 --out-link parity -L
           mkdir parity-out && cp parity/*.png parity/*.json parity/*.log parity-out/
           { echo '### Parity (GTK vs --leanui-wpe)'; echo '```json'; cat parity/parity.json; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          echo "ready=true" >> "$GITHUB_OUTPUT"
 
       - uses: actions/upload-artifact@v4
-        if: matrix.system == 'aarch64-linux' && hashFiles('parity-out/parity.json') != ''
+        if: steps.parity.outputs.ready == 'true'
         with:
           name: wpe-parity-${{ github.run_id }}
           path: parity-out/

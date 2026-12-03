@@ -459,6 +459,11 @@ stdenv.mkDerivation {
   postPatch = ''
     if ! grep -q '<webkit/webkit.h>' main.c; then
       # GTK3/WebKitGTK 4.1 is the upstream Linux shell.
+      ${lib.optionalString (builtins.pathExists "${orbSrc}/lean/OrbDesktop/webview-host/orb_init_script.h") ''
+        cp ${orbSrc}/lean/OrbDesktop/webview-host/orb_init_script.h orb_init_script.h
+        substituteInPlace main.c \
+          --replace-quiet '../lean/OrbDesktop/webview-host/orb_init_script.h' 'orb_init_script.h'
+      ''}
       :
     else
       cp ${./orb-shell-gtk4.c} main.c

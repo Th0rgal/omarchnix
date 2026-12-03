@@ -110,6 +110,10 @@ let
     builtins.readFile ./omarchy-shell/patch-notifications-clear-all.py
   );
 
+  patchNetworkCaptivePortalPy = pkgs.writeText "patch-omarchy-network-captive-portal.py" (
+    builtins.readFile ./omarchy-shell/patch-network-captive-portal.py
+  );
+
   omarchyShare =
     pkgs.runCommand "omarchy-share"
       {
@@ -214,6 +218,7 @@ let
         # Display panel: dragging or ctrl+arrows in the layout map only stages an
         # arrangement; Apply / Enter sends it to the displays, Cancel / Esc drops it.
         install -Dm755 ${./omarchy-shell/wifi-password.py} "$out/bin/omarchnix-wifi-password"
+        install -Dm755 ${./omarchy-shell/captive-portal.py} "$out/bin/omarchnix-captive-portal"
         patch -p1 -d "$out/shell/plugins/panels/network" < ${./patches/omarchy-shell-wifi-password.patch}
 
         patch -p1 -d "$out/shell/plugins/panels/monitor" < ${./patches/omarchy-shell-monitor-layout-confirm.patch}
@@ -471,6 +476,7 @@ let
         ${omarchyPython}/bin/python3 "${patchMonitorSettingsPy}" "$out"
         ${omarchyPython}/bin/python3 "${patchOrbDecisionDeckPy}" "$out"
         ${omarchyPython}/bin/python3 "${patchNotificationsClearAllPy}" "$out"
+        ${omarchyPython}/bin/python3 "${patchNetworkCaptivePortalPy}" "$out"
 
         find "$out/shell" -type f -name '*.sh' -exec chmod +x {} +
         find "$out/bin" -type f -exec chmod +x {} +

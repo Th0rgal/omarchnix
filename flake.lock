@@ -325,11 +325,11 @@
         "nixpkgs-wpe": "nixpkgs-wpe"
       },
       "locked": {
-        "lastModified": 1796319669,
-        "narHash": "sha256-ZxS6FUlKTU8sKw3/UjXA9nQaouv1MpjP02tAL0bm0yY=",
+        "lastModified": 1796377374,
+        "narHash": "sha256-+vKjNL36n53WcE5tzbR0K66MivRwfk4S9AdBeOGWdkQ=",
         "owner": "Th0rgal",
         "repo": "orb",
-        "rev": "607b32a4ed9c5336508ddb95bcacdf0dedcdbc96",
+        "rev": "e320729bbc9d8f974da20ec6aa4d33661c0e3766",
         "type": "github"
       },
       "original": {

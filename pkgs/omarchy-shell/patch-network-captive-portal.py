@@ -81,6 +81,7 @@ def patch_panel_qml(path: pathlib.Path) -> None:
 
     new_block = """  property bool portalProbing: false
   property bool portalDetected: false
+  property string portalProbeState: ""
   property string portalUrl: ""
   property string portalDisplayUrl: ""
   property string portalSsid: ""
@@ -89,15 +90,18 @@ def patch_panel_qml(path: pathlib.Path) -> None:
   property string portalBrowserName: "Helium"
   property bool portalCopied: false
   property string lastNotifiedPortalKey: ""
+  property int portalRetryCount: 0
+  readonly property var portalRetryDelays: [1500, 3000, 5000, 8000]
 
   readonly property string effectivePortalUrl: portalUrl !== "" ? portalUrl : Model.captivePortalUrl
   readonly property string effectivePortalDisplayUrl: portalDisplayUrl !== ""
     ? portalDisplayUrl
     : effectivePortalUrl.replace(/^https?:\\/\\//, "")
   readonly property bool hasCaptivePortal: connectivity === "portal" || portalDetected
-  readonly property bool portalCardVisible: hasCaptivePortal || connectivity === "limited"
-  readonly property bool restricted: hasCaptivePortal || connectivity === "limited"
-  readonly property string effectiveConnectivity: hasCaptivePortal ? "portal" : connectivity
+  readonly property bool probeLimited: portalProbeState === "limited" && !portalDetected
+  readonly property bool portalCardVisible: hasCaptivePortal || connectivity === "limited" || probeLimited
+  readonly property bool restricted: hasCaptivePortal || connectivity === "limited" || probeLimited
+  readonly property string effectiveConnectivity: hasCaptivePortal ? "portal" : (probeLimited ? "limited" : connectivity)
   readonly property string icon: Model.connectionIcon(kind, signalStrength, effectiveConnectivity)
   // Keyed on the device rather than the SSID: on an OWE transition-mode
   // network the listed network comes and goes with every scan while the link
@@ -107,21 +111,42 @@ def patch_panel_qml(path: pathlib.Path) -> None:
     : (kind === "ethernet" && wiredDevice ? kind + ":" + wiredDevice.name : "")
   readonly property string connectedWifiSsid: connectedWifiNetwork ? (connectedWifiNetwork.name || "") : ""
 
+  function schedulePortalProbe(resetRetries) {
+    if (resetRetries) portalRetryCount = 0
+    var idx = Math.min(portalRetryCount, portalRetryDelays.length - 1)
+    portalAutoProbe.interval = portalRetryDelays[idx]
+    portalAutoProbe.restart()
+  }
+
+  Component.onCompleted: {
+    schedulePortalProbe(true)
+  }
+
   onConnectionKeyChanged: {
     Qt.callLater(checkConnectivity)
-    portalAutoProbe.restart()
+    schedulePortalProbe(true)
   }
   onConnectedWifiSsidChanged: {
     if (connectedWifiSsid === "") {
       portalDetected = false
+      portalProbeState = ""
       portalUrl = ""
       portalDisplayUrl = ""
       portalSsid = ""
       portalSource = ""
       portalSecondaryWifi = false
       lastNotifiedPortalKey = ""
+      portalRetryCount = 0
+      portalAutoProbe.stop()
     } else {
-      portalAutoProbe.restart()
+      schedulePortalProbe(true)
+    }
+  }
+  onConnectivityChanged: {
+    if (connectivity === "portal" || connectivity === "limited") {
+      probeCaptivePortal()
+    } else if (connectivity === "full" && !portalDetected) {
+      lastNotifiedPortalKey = ""
     }
   }
   onConnectivityChecksEnabledChanged: Qt.callLater(checkConnectivity)
@@ -142,6 +167,7 @@ def patch_panel_qml(path: pathlib.Path) -> None:
   function probeCaptivePortal() {
     if (kind === "disconnected" && connectedWifiSsid === "") {
       portalDetected = false
+      portalProbeState = ""
       portalUrl = ""
       portalDisplayUrl = ""
       portalSsid = ""
@@ -180,6 +206,8 @@ def patch_panel_qml(path: pathlib.Path) -> None:
         root.portalProbing = false
         try {
           var data = JSON.parse(this.text || "{}")
+          var st = String(data.state || "")
+          root.portalProbeState = st
           root.portalDetected = !!data.portalDetected
           root.portalUrl = String(data.portalUrl || "")
           root.portalDisplayUrl = String(data.displayUrl || "")
@@ -187,6 +215,18 @@ def patch_panel_qml(path: pathlib.Path) -> None:
           root.portalSource = String(data.source || "")
           root.portalSecondaryWifi = !!data.secondaryWifi
           if (data.browserName) root.portalBrowserName = String(data.browserName)
+
+          // Retry through slow DHCP / association transitions instead of giving up
+          // after a single early probe.
+          var needsRetry = !root.portalDetected
+            && (st === "connecting" || ((st === "none" || st === "unknown") && (root.kind !== "disconnected" || root.connectedWifiSsid !== "")))
+          if (needsRetry && root.portalRetryCount < root.portalRetryDelays.length) {
+            root.portalRetryCount += 1
+            root.schedulePortalProbe(false)
+          } else {
+            root.portalRetryCount = 0
+          }
+
           if (root.portalDetected && root.portalUrl !== "") {
             var notifyKey = root.portalSsid + "|" + root.portalUrl
             if (notifyKey !== root.lastNotifiedPortalKey) {

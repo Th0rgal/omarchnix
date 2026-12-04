@@ -12,6 +12,7 @@ Item {
   readonly property string quickshareBin: "@QUICKSHARE_BIN@"
   readonly property string nearbyHelperBin: "@NEARBY_HELPER_BIN@"
   readonly property string kdeconnectHelperBin: "@KDECONNECT_HELPER_BIN@"
+  readonly property string usbShareBin: "@USB_SHARE_BIN@"
   readonly property string fileSelectBin: "@FILE_SELECT_BIN@"
   readonly property string notifyBin: "@NOTIFY_BIN@"
   readonly property string xdgOpenBin: "@XDG_OPEN_BIN@"
@@ -21,6 +22,7 @@ Item {
   readonly property bool quickshareAvailable: quickshareBin !== "" && quickshareBin.charAt(0) !== "@"
   readonly property bool nearbyAvailable: nearbyHelperBin !== "" && nearbyHelperBin.charAt(0) !== "@"
   readonly property bool kdeconnectAvailable: kdeconnectHelperBin !== "" && kdeconnectHelperBin.charAt(0) !== "@"
+  readonly property bool usbAvailable: usbShareBin !== "" && usbShareBin.charAt(0) !== "@"
 
   readonly property string homeDir: Quickshell.env("HOME") || ""
   readonly property string defaultDownloadsDir: homeDir !== "" ? (homeDir + "/Downloads") : "/tmp"
@@ -37,6 +39,7 @@ Item {
       if (airdropAvailable) refreshAirdropStatus()
       if (nearbyReady) sendNearby({ command: "discovery_start" })
       if (kdeconnectAvailable) refreshKdeconnect()
+      if (usbAvailable) refreshUsbDevices()
     }
   }
 
@@ -251,6 +254,19 @@ Item {
   readonly property var qrSend: quickshareOnline && quickshareSnapshot && quickshareSnapshot.qr_send
     && quickshareSnapshot.qr_send.expires_at > nowSec ? quickshareSnapshot.qr_send : null
   readonly property int qrRemaining: qrSend ? Math.max(0, Math.ceil(qrSend.expires_at - nowSec)) : 0
+  readonly property bool quickshareBleBlocked: quickshareOnline && !!quickshareSnapshot
+    && !!quickshareSnapshot.capabilities && quickshareSnapshot.capabilities.bluetooth === false
+  readonly property string quickshareDiagnostic: {
+    if (!quickshareBleBlocked) return ""
+    var errs = quickshareSnapshot && Array.isArray(quickshareSnapshot.errors) ? quickshareSnapshot.errors : []
+    for (var i = 0; i < errs.length; i++) {
+      var msg = String(errs[i] || "")
+      if (msg.indexOf("advertising for another client") !== -1 || msg.indexOf("busy discovering") !== -1) {
+        return "Quick Share BLE busy (another client) — LAN only"
+      }
+    }
+    return "Quick Share Bluetooth unavailable — LAN only"
+  }
 
   readonly property bool shouldWatchQuickshare: quickshareAvailable && (
     anyViewOpen || quickshareWantActive || quickshareDiscoverable || quickshareHasActiveTransfer || qrPending || qrSend !== null
@@ -776,13 +792,93 @@ Item {
     }
   }
 
+  // ------------------------------------------------------------------ USB ADB
+  property var usbDevices: []
+  property bool usbBusy: false
+  property string usbStatus: ""
+  property string usbError: ""
+
+  function refreshUsbDevices() {
+    if (!usbAvailable || usbScanProc.running) return
+    usbScanProc.command = [usbShareBin, "devices"]
+    usbScanProc.running = true
+  }
+
+  function pullLatestFromUsb(serial, name) {
+    if (!usbAvailable || !serial || usbTransferProc.running) return
+    usbBusy = true
+    usbError = ""
+    usbStatus = "Pulling latest from " + (name || "USB") + "…"
+    usbTransferProc.mode = "pull"
+    usbTransferProc.targetName = name || "USB"
+    usbTransferProc.command = [usbShareBin, "pull-latest", serial, defaultDownloadsDir]
+    usbTransferProc.running = true
+  }
+
+  Process {
+    id: usbScanProc
+    stdout: StdioCollector {
+      onStreamFinished: {
+        try {
+          var parsed = JSON.parse(String(this.text || "[]"))
+          if (Array.isArray(parsed)) root.usbDevices = parsed
+        } catch (e) {}
+      }
+    }
+  }
+
+  Process {
+    id: usbTransferProc
+    property string mode: "push"
+    property string targetName: "USB"
+    stdout: StdioCollector { id: usbTransferOut }
+    stderr: StdioCollector { id: usbTransferErr }
+    onExited: function(code) {
+      root.usbBusy = false
+      if (code === 0) {
+        if (mode === "pull") {
+          try {
+            var info = JSON.parse(String(usbTransferOut.text || "{}"))
+            var fname = info.name || "file"
+            var localPath = String(info.local || "")
+            root.usbStatus = "Saved " + fname + " to Downloads"
+            if (root.notifyBin !== "" && root.notifyBin.charAt(0) !== "@") {
+              if (localPath !== "") {
+                Quickshell.execDetached([root.notifyBin, "-g", "󰐻", "Received via USB", fname, "--action", "Show in Files", "flea", "--select", "--", "--with", localPath])
+              } else {
+                Quickshell.execDetached([root.notifyBin, "-g", "󰐻", "Received via USB", fname])
+              }
+            }
+          } catch (e) {
+            root.usbStatus = "Saved to Downloads"
+          }
+        } else {
+          root.usbStatus = "Sent to " + targetName + " (USB)"
+        }
+        statusClearTimer.restart()
+      } else {
+        root.usbStatus = ""
+        root.usbError = String(usbTransferErr.text || "").trim() || ("USB transfer failed (" + code + ")")
+        statusClearTimer.restart()
+      }
+    }
+  }
+
+  Timer {
+    interval: 4000
+    repeat: true
+    running: root.usbAvailable && root.anyViewOpen
+    onTriggered: root.refreshUsbDevices()
+  }
+
   function toggleReceiveAll() {
     if (anyReceiving) {
       if (airdropReceiving) setAirdrop(false)
       if (quickshareDiscoverable) setQuickshare(false)
       if (nearbyReceiving) setNearby(false)
     } else {
-      if (airdropAvailable) setAirdrop(true)
+      // Keep instant Receive fast and non-disruptive (Quick Share + LocalSend).
+      // AirDrop (AWDL) is its own 1-click pill because it takes over the Wi-Fi radio.
       if (quickshareAvailable) setQuickshare(true)
       if (nearbyAvailable) setNearby(true)
     }
@@ -790,6 +886,18 @@ Item {
 
   readonly property var unifiedDevices: {
     var out = []
+    for (var u = 0; u < usbDevices.length; u++) {
+      var ud = usbDevices[u]
+      if (!ud || !ud.serial) continue
+      out.push({
+        key: "usb:" + ud.serial,
+        protocol: "usb",
+        badge: "USB",
+        icon: "󱓞",
+        name: String(ud.name || "Android (USB)"),
+        serial: String(ud.serial)
+      })
+    }
     for (var i = 0; i < airdropPeers.length; i++) {
       var ap = airdropPeers[i]
       if (!ap || !ap.name) continue
@@ -838,7 +946,8 @@ Item {
   property bool airdropSending: false
 
   readonly property bool hasActiveTransfer: (
-    airdropSending
+    usbBusy
+    || airdropSending
     || nearbyTransferActive
     || (quicksharePromptTransfer !== null && String(quicksharePromptTransfer.state || "") !== "waiting_acceptance")
   )
@@ -853,11 +962,12 @@ Item {
       if (total > 0 && done >= 0) return Math.min(1, done / total)
       return -1
     }
-    if (airdropSending) return -1
+    if (airdropSending || usbBusy) return -1
     return -1
   }
 
   readonly property string activeTransferLabel: {
+    if (usbBusy) return usbStatus !== "" ? usbStatus : "Transferring over USB…"
     if (nearbyTransferActive) return nearbyStatus !== "" ? nearbyStatus : "LocalSend transfer…"
     if (airdropSending) return airdropSendStatus !== "" ? airdropSendStatus : "Sending via AirDrop…"
     if (quicksharePromptTransfer !== null && String(quicksharePromptTransfer.state || "") !== "waiting_acceptance") {
@@ -906,7 +1016,16 @@ Item {
 
   function sendFilesToPeer(target, files) {
     if (!target || !files || files.length === 0) return
-    if (target.protocol === "airdrop") {
+    if (target.protocol === "usb" && target.serial) {
+      if (usbTransferProc.running) return
+      usbBusy = true
+      usbError = ""
+      usbStatus = "Sending to " + target.name + " (USB)…"
+      usbTransferProc.mode = "push"
+      usbTransferProc.targetName = target.name
+      usbTransferProc.command = [usbShareBin, "push", target.serial].concat(files)
+      usbTransferProc.running = true
+    } else if (target.protocol === "airdrop") {
       airdropSending = true
       airdropSendStatus = "Sending to " + target.name + "…"
       airdropSendProc.command = [omdropBin, "send", "--to", target.mac].concat(files)
@@ -932,9 +1051,11 @@ Item {
   }
 
   readonly property string transientNotice: {
+    if (usbError !== "") return usbError
     if (airdropError !== "") return airdropError
     if (quickshareError !== "") return quickshareError
     if (kdeconnectError !== "") return kdeconnectError
+    if (usbStatus !== "") return usbStatus
     if (airdropSendStatus !== "") return airdropSendStatus
     if (nearbyStatus !== "") return nearbyStatus
     if (kdeconnectStatus !== "") return kdeconnectStatus
@@ -945,6 +1066,10 @@ Item {
     id: statusClearTimer
     interval: 5000
     onTriggered: {
+      if (!root.usbBusy) {
+        root.usbStatus = ""
+        root.usbError = ""
+      }
       if (!root.airdropSending) {
         root.airdropSendStatus = ""
         root.airdropError = ""

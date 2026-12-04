@@ -547,6 +547,41 @@ in
             interval = lib.mkDefault 60;
           };
 
+      # Notify the active omarchy-shell session immediately when DHCP completes,
+      # a lease renews, or NM's connectivity state changes (e.g. next-day captive
+      # portal session expiry or wake-from-sleep) so the status bar & notification
+      # trigger without waiting for a manual panel open.
+      networking.networkmanager.dispatcherScripts =
+        lib.mkIf
+          (
+            config.networking.networkmanager.enable
+            && cfg.desktop.enable
+            && cfg.desktop.user != null
+            && omarchnixShellPkg != null
+          )
+          [
+            {
+              source = pkgs.writeShellScript "99-omarchnix-captive-portal" ''
+                action="''${2:-}"
+                case "$action" in
+                  up|dhcp4-change|connectivity-change) ;;
+                  *) exit 0 ;;
+                esac
+                user=${lib.escapeShellArg cfg.desktop.user}
+                uid="$(${pkgs.coreutils}/bin/id -u "$user" 2>/dev/null || true)"
+                [ -n "$uid" ] || exit 0
+                runtime_dir="/run/user/$uid"
+                [ -d "$runtime_dir" ] || exit 0
+                ${pkgs.util-linux}/bin/runuser -u "$user" -- \
+                  ${pkgs.coreutils}/bin/env XDG_RUNTIME_DIR="$runtime_dir" \
+                  ${pkgs.coreutils}/bin/timeout 3 \
+                  ${omarchnixShellPkg}/bin/omarchy-shell -q omarchy.network checkConnectivity \
+                  >/dev/null 2>&1 &
+              '';
+              type = "basic";
+            }
+          ];
+
       environment.variables.EDITOR = "hx";
       programs.zsh.enable = lib.mkDefault true;
 

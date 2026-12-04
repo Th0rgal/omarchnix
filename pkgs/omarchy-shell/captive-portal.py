@@ -27,6 +27,8 @@ DEFAULT_PROBE_URL = "http://nmcheck.gnome.org/check_network_status.txt"
 DEFAULT_PROBE_EXPECTED = "NetworkManager is online"
 FALLBACK_PROBE_URL = "http://detectportal.firefox.com/success.txt"
 FALLBACK_PROBE_EXPECTED = "success"
+APPLE_PROBE_URL = "http://captive.apple.com/hotspot-detect.html"
+APPLE_PROBE_EXPECTED = "Success"
 
 USER_AGENT = "Omarchnix-CaptivePortal/1.0"
 MAX_URL_LEN = 4096
@@ -189,6 +191,9 @@ def pick_target_device(requested_iface: str | None) -> dict[str, str]:
     for d in devices:
         if d["type"] == "wifi" and d["state"].startswith("connected"):
             return d
+    for d in devices:
+        if d["type"] == "wifi" and d["state"].startswith("connecting"):
+            return d
     default_dev = default_route_iface()
     if default_dev:
         for d in devices:
@@ -241,7 +246,7 @@ def nm_connectivity_state() -> str:
     return "unknown"
 
 
-def curl_http(url: str, *, timeout: float = 2.5, accept: str | None = None) -> tuple[int, dict[str, str], str]:
+def curl_http(url: str, *, timeout: float = 4.5, accept: str | None = None) -> tuple[int, dict[str, str], str]:
     """Perform a single non-redirecting HTTP GET via curl. Returns (status_code, lower_headers, body)."""
     cmd = [
         "curl",
@@ -252,7 +257,7 @@ def curl_http(url: str, *, timeout: float = 2.5, accept: str | None = None) -> t
         "--max-redirs",
         "0",
         "--connect-timeout",
-        f"{min(timeout, 2.0):.1f}",
+        f"{min(timeout, 3.5):.1f}",
         "--max-time",
         f"{timeout:.1f}",
         "-A",
@@ -347,9 +352,9 @@ def probe_rfc8908(api_url: str) -> tuple[bool, str]:
     return (False, "")
 
 
-def probe_http_endpoint(url: str, expected: str) -> tuple[str, str, str]:
+def probe_http_endpoint(url: str, expected: str, *, substring: bool = False) -> tuple[str, str, str]:
     """Return (verdict, portal_url, source) where verdict is 'full' | 'portal' | 'error'."""
-    status, headers, body = curl_http(url, timeout=2.5)
+    status, headers, body = curl_http(url, timeout=4.5)
     if status == 0:
         return ("error", "", "")
 
@@ -366,7 +371,8 @@ def probe_http_endpoint(url: str, expected: str) -> tuple[str, str, str]:
         return ("portal", loc or body_url or url, body_src or "http-511")
 
     if status == 200:
-        if body.strip().startswith(expected):
+        matched = (expected in body) if substring else body.strip().startswith(expected)
+        if matched:
             return ("full", "", "")
         body_url, body_src = extract_url_from_body(body, url)
         return ("portal", body_url or url, body_src or "http-body")
@@ -393,7 +399,7 @@ def probe_gateway(gateway: str, *, nm_is_portal: bool) -> tuple[bool, str, str]:
     if not gateway:
         return (False, "", "")
     gw_url = f"http://{gateway}/"
-    status, headers, body = curl_http(gw_url, timeout=2.0)
+    status, headers, body = curl_http(gw_url, timeout=3.0)
     if status == 0:
         return (False, "", "")
 
@@ -425,17 +431,18 @@ def cmd_probe(requested_iface: str | None) -> int:
     target = pick_target_device(requested_iface)
     iface = target["device"]
     if not iface or not target["state"].startswith("connected"):
+        reported_state = "connecting" if (iface and target["state"].startswith("connecting")) else "none"
         print(
             json.dumps(
                 {
-                    "state": "none",
+                    "state": reported_state,
                     "portalDetected": False,
                     "portalUrl": "",
                     "displayUrl": "",
                     "fallbackUrl": DEFAULT_PROBE_URL,
                     "source": "",
-                    "iface": "",
-                    "ssid": "",
+                    "iface": iface,
+                    "ssid": target["connection"] if reported_state == "connecting" else "",
                     "gateway": "",
                     "secondaryWifi": False,
                     "browserName": browser_name,
@@ -455,7 +462,9 @@ def cmd_probe(requested_iface: str | None) -> int:
     portal_detected = False
     portal_url = ""
     source = ""
-    state = nm_state
+    # Do not trust a stale cached "full" from NM when we are actively probing;
+    # let the live HTTP probes determine whether the link is genuinely online.
+    state = "unknown" if not secondary_wifi else nm_state
 
     # 1. RFC 8910 / DHCP Option 114 captive-portal API
     if details["dhcp_captive_uri"]:
@@ -466,28 +475,29 @@ def cmd_probe(requested_iface: str | None) -> int:
             source = "dhcp-114"
             state = "portal"
 
-    # 2. Standard HTTP probe when target interface owns the default route
+    # 2. Standard HTTP probes when target interface owns the default route
     if not portal_detected and not secondary_wifi:
-        verdict, url, src = probe_http_endpoint(DEFAULT_PROBE_URL, DEFAULT_PROBE_EXPECTED)
-        if verdict == "portal":
-            portal_detected = True
-            portal_url = url
-            source = src
-            state = "portal"
-        elif verdict == "full":
-            state = "full"
-        else:
-            verdict2, url2, src2 = probe_http_endpoint(FALLBACK_PROBE_URL, FALLBACK_PROBE_EXPECTED)
-            if verdict2 == "portal":
+        probes = (
+            (DEFAULT_PROBE_URL, DEFAULT_PROBE_EXPECTED, False),
+            (FALLBACK_PROBE_URL, FALLBACK_PROBE_EXPECTED, False),
+            (APPLE_PROBE_URL, APPLE_PROBE_EXPECTED, True),
+        )
+        for probe_url, expected, is_substr in probes:
+            verdict, url, src = probe_http_endpoint(probe_url, expected, substring=is_substr)
+            if verdict == "portal":
                 portal_detected = True
-                portal_url = url2
-                source = src2
+                portal_url = url
+                source = src
                 state = "portal"
-            elif verdict2 == "full":
+                break
+            if verdict == "full":
                 state = "full"
+                break
+        if not portal_detected and state == "unknown":
+            state = "limited"
 
     # 3. Gateway probe (essential for secondary Wi-Fi behind USB tether, or when
-    #    HTTP probe failed/timed out while NM says portal/limited)
+    #    all external HTTP probes failed/timed out e.g. blocked DNS before login)
     if not portal_detected and gateway and (secondary_wifi or state != "full"):
         cap, url, src = probe_gateway(gateway, nm_is_portal=nm_is_portal)
         if cap:

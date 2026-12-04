@@ -1,0 +1,78 @@
+--- a/src/service.rs	2026-12-04 10:58:27.014907183 +0000
++++ b/src/service.rs	2026-12-04 10:58:27.046606431 +0000
+@@ -989,13 +989,55 @@
+                 if let Ok((id, action)) = action.body().deserialize::<(u32, String)>() {
+                     if let Some((transfer, _, _)) = notifications.remove(&id) {
+                         if action == "default" {
+-                            let payload = serde_json::json!({ "transfer_id": transfer }).to_string();
+-                            tokio::spawn(async move {
+-                                if let Err(error) = tokio::process::Command::new("omarchy-shell")
+-                                    .args(["shell", "summon", "macondo.quickshare", &payload]).status().await {
+-                                    tracing::warn!(%error, "No se pudo abrir el panel");
+-                                }
+-                            });
++                            let reveal_targets: Option<(Vec<String>, std::path::PathBuf)> = {
++                                let state = shared.state.read().await;
++                                state.transfers.iter().find(|t| t.id == transfer && t.state == "completed" && t.direction == "inbound").map(|t| {
++                                    let dir = std::path::PathBuf::from(&state.download_directory);
++                                    let uris: Vec<String> = t.files.iter().filter_map(|f| {
++                                        let p = std::path::PathBuf::from(f);
++                                        let abs = if p.is_absolute() { p } else { dir.join(p) };
++                                        let raw = abs.to_string_lossy();
++                                        let mut enc = String::from("file://");
++                                        for b in raw.as_bytes() {
++                                            if b.is_ascii_alphanumeric() || matches!(b, b'/' | b'-' | b'_' | b'.' | b'~') {
++                                                enc.push(*b as char);
++                                            } else {
++                                                enc.push_str(&format!("%{:02X}", b));
++                                            }
++                                        }
++                                        Some(enc)
++                                    }).collect();
++                                    (uris, dir)
++                                })
++                            };
++                            if let Some((uris, dir)) = reveal_targets {
++                                let conn = connection.clone();
++                                tokio::spawn(async move {
++                                    let shown = if !uris.is_empty() {
++                                        conn.call_method(
++                                            Some("org.freedesktop.FileManager1"),
++                                            "/org/freedesktop/FileManager1",
++                                            Some("org.freedesktop.FileManager1"),
++                                            "ShowItems",
++                                            &(uris, ""),
++                                        ).await.is_ok()
++                                    } else {
++                                        false
++                                    };
++                                    if !shown {
++                                        if let Err(error) = tokio::process::Command::new("xdg-open").arg(&dir).status().await {
++                                            tracing::warn!(%error, "Could not open download directory");
++                                        }
++                                    }
++                                });
++                            } else {
++                                tokio::spawn(async move {
++                                    if let Err(error) = tokio::process::Command::new("omarchy-shell")
++                                        .args(["omarchnix.sharing", "open"]).status().await {
++                                        tracing::warn!(%error, "No se pudo abrir el panel");
++                                    }
++                                });
++                            }
+                         } else if matches!(action.as_str(), "accept" | "reject") {
+                             if let Err(error) = apply_operation(&shared, &mut engine, &outgoing, Action::Respond(transfer, action == "accept")).await {
+                                 tracing::warn!(%error, "Solicitud ya no disponible");
+--- a/vendor/rquickshare/core_lib/src/bluetooth.rs	2026-12-04 10:58:27.015428308 +0000
++++ b/vendor/rquickshare/core_lib/src/bluetooth.rs	2026-12-04 10:58:27.047371056 +0000
+@@ -730,8 +730,9 @@
+             .path_namespace(self.radio.path.as_str())?
+             .arg(0, "org.bluez.Device1")?
+             .build();
++        let signal_bus = timeout(OPERATION_TIMEOUT, zbus::Connection::system()).await??;
+         let mut connections =
+-            zbus::MessageStream::for_match_rule(rule, &self.radio.bus, None).await?;
++            zbus::MessageStream::for_match_rule(rule, &signal_bus, Some(crate::DISCOVERY_PEER_LIMIT)).await?;
+         let mut visible: Option<Announcements> = None;
+         let outcome: Result<()> = async {
+             loop {

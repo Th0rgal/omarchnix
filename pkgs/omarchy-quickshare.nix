@@ -15,6 +15,7 @@ let
       pkgs.iw
       pkgs.jq
       pkgs.networkmanager
+      pkgs.xdg-utils
     ]
     ++ lib.optional (omarchyShell != null) omarchyShell
   );
@@ -37,6 +38,13 @@ let
 
     # Avoid environment-dependent D-Bus/network tests in the Nix build sandbox.
     doCheck = false;
+
+    # 1. Fix zbus 5 signal-backpressure deadlock in `run_announcements` (use a
+    #    dedicated system bus connection for `Device1` PropertiesChanged so
+    #    `RegisterApplication` does not stall in BLE-dense environments).
+    # 2. Open received file directly via `xdg-open` when clicking a completed
+    #    Quick Share notification (and summon `omarchnix.sharing` for pending ones).
+    patches = [ ./patches/omarchy-quickshare-fixes.patch ];
 
     postInstall = ''
       wrapProgram "$out/bin/omarchy-quickshare" \

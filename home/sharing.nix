@@ -186,6 +186,16 @@ let
     else
       null;
 
+  usbShareHelperPkg =
+    pkgs.runCommand "omarchnix-usb-share" { } ''
+      mkdir -p "$out/bin"
+      cp --no-preserve=mode,ownership "${../pkgs/omarchnix-usb-share.py}" "$out/bin/omarchnix-usb-share"
+      substituteInPlace "$out/bin/omarchnix-usb-share" \
+        --replace-fail "@ADB_BIN@" "${pkgs.android-tools}/bin/adb"
+      sed -i "1s|^#!/usr/bin/env python3$|#!${pkgs.python3}/bin/python3|" "$out/bin/omarchnix-usb-share"
+      chmod 0755 "$out/bin/omarchnix-usb-share"
+    '';
+
   omdropBinPath = if airdropActive then "${omdropPkg}/bin/omdrop" else "";
   quickshareBinPath = if quickshareActive then "${quicksharePkg}/bin/omarchy-quickshare" else "";
   nearbyHelperBinPath = if nearbyActive then "${nearbyPkg}/bin/omarchy-nearby-helper" else "";
@@ -194,6 +204,7 @@ let
       "${kdeconnectHelperPkg}/bin/omarchnix-kdeconnect-helper"
     else
       "";
+  usbShareBinPath = "${usbShareHelperPkg}/bin/omarchnix-usb-share";
   fileSelectBinPath = if omarchyShell != null then "${omarchyShell}/bin/omarchy-file-select" else "";
   notifyBinPath =
     if omarchyShell != null then "${omarchyShell}/bin/omarchy-notification-send" else "";
@@ -208,6 +219,7 @@ let
             --replace-fail "@QUICKSHARE_BIN@" ${lib.escapeShellArg quickshareBinPath} \
             --replace-fail "@NEARBY_HELPER_BIN@" ${lib.escapeShellArg nearbyHelperBinPath} \
             --replace-fail "@KDECONNECT_HELPER_BIN@" ${lib.escapeShellArg kdeconnectHelperBinPath} \
+            --replace-fail "@USB_SHARE_BIN@" ${lib.escapeShellArg usbShareBinPath} \
             --replace-fail "@FILE_SELECT_BIN@" ${lib.escapeShellArg fileSelectBinPath} \
             --replace-fail "@NOTIFY_BIN@" ${lib.escapeShellArg notifyBinPath} \
             --replace-fail "@XDG_OPEN_BIN@" "${pkgs.xdg-utils}/bin/xdg-open" \

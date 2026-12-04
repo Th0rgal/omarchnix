@@ -158,27 +158,15 @@ in
   turbo-lean = final.callPackage ../pkgs/turbo-lean.nix {
     turboLeanSrc = inputs.turbo-lean;
   };
-  orb-desktop = final.callPackage ../pkgs/orb-desktop.nix {
-    orbSrc = inputs.orb;
-    # Prefer Orb's slim `orb-desktop-bins` (no OrbCore/OrbNode compile) when the
-    # pinned input exposes it; otherwise fall back to the full `sandboxed-sh`.
-    orb-desktop-bins =
-      (inputs.orb.packages.${final.stdenv.hostPlatform.system} or { }).orb-desktop-bins or null;
-    # Orb's release pairs the backend with its audited turbo-lean revision.
-    sandboxed-sh = final.callPackage "${inputs.orb}/nix/package.nix" {
-      buildDesktop = true;
-      turbo-lean = final.callPackage "${inputs.orb}/nix/turbo-lean.nix" {
-        # Cargo.lock is read during evaluation, including on non-native CI hosts.
-        turboLeanSrc = builtins.fetchTree {
-          type = "github";
-          owner = "Th0rgal";
-          repo = "turbo-lean";
-          rev = final.lib.trim (builtins.readFile "${inputs.orb}/lean/turbo-lean-revision");
-          narHash = final.lib.trim (builtins.readFile "${inputs.orb}/lean/turbo-lean-hash");
-        };
+  orb-desktop =
+    let
+      upstream = inputs.orb.packages.${final.stdenv.hostPlatform.system}.orb-desktop;
+    in
+    upstream.overrideAttrs (old: {
+      passthru = (old.passthru or { }) // {
+        sandboxed-sh = upstream.passthru.core;
       };
-    };
-  };
+    });
   sandboxed-sh = final.orb-desktop.passthru.sandboxed-sh;
   scribe-desktop = inputs.scribe.packages.${final.stdenv.hostPlatform.system}.scribe-desktop;
   scribe = final.scribe-desktop;

@@ -88,17 +88,18 @@ Item {
   Timer {
     id: iconScanDebounce
     interval: 1500
-    onTriggered: if (!iconScanProc.running) iconScanProc.running = true
+    onTriggered: {
+      var key = root.desktopIdsKey()
+      if (!key) return
+      if (key === root.lastDesktopIdsKey && Object.keys(root.iconIndex).length > 0) return
+      root.lastDesktopIdsKey = key
+      if (!iconScanProc.running) iconScanProc.running = true
+    }
   }
 
   Connections {
     target: DesktopEntries.applications
-    function onValuesChanged() {
-      var key = root.desktopIdsKey()
-      if (key === root.lastDesktopIdsKey && Object.keys(root.iconIndex).length > 0) return
-      root.lastDesktopIdsKey = key
-      iconScanDebounce.restart()
-    }
+    function onValuesChanged() { iconScanDebounce.restart() }
   }
 
   FileView {

@@ -161,12 +161,57 @@ in
   orb-desktop =
     let
       upstream = inputs.orb.packages.${final.stdenv.hostPlatform.system}.orb-desktop;
+      orbSigner =
+        final.runCommand "orb-signer"
+          {
+            nativeBuildInputs = [ final.python3 ];
+          }
+          ''
+            mkdir -p "$out/bin"
+            {
+              echo "#!${final.python3}/bin/python3"
+              cat "${../pkgs/orb-signer.py}"
+            } > "$out/bin/orb-signer"
+            substituteInPlace "$out/bin/orb-signer" \
+              --replace-fail '@OPENSSL@' '${final.openssl}/bin/openssl' \
+              --replace-fail '@NOTIFY@' '${final.libnotify}/bin/notify-send'
+            chmod 0755 "$out/bin/orb-signer"
+            python3 -m py_compile "$out/bin/orb-signer"
+          '';
     in
-    upstream.overrideAttrs (old: {
-      passthru = (old.passthru or { }) // {
+    final.symlinkJoin {
+      name = "orb-desktop-${upstream.version or "0.13.0"}";
+      paths = [
+        upstream
+        orbSigner
+      ];
+      nativeBuildInputs = [ final.makeWrapper ];
+      postBuild = ''
+        for bin in orb-desktop-wpe orb-desktop-native; do
+          if [ -L "$out/bin/$bin" ]; then
+            target="$(readlink -f "$out/bin/$bin")"
+            rm -f "$out/bin/$bin"
+            makeWrapper "$target" "$out/bin/$bin" \
+              --set ORB_SIGNER_BIN "$out/bin/orb-signer" \
+              --prefix GIO_EXTRA_MODULES : "${final.glib-networking}/lib/gio/modules"
+          fi
+        done
+        if [ -L "$out/bin/orb-desktop" ]; then
+          cp --remove-destination "$(readlink -f "$out/bin/orb-desktop")" "$out/bin/orb-desktop"
+          chmod 0755 "$out/bin/orb-desktop"
+        fi
+        for desktop in "$out/share/applications/"*.desktop; do
+          if [ -L "$desktop" ]; then
+            cp --remove-destination "$(readlink -f "$desktop")" "$desktop"
+            substituteInPlace "$desktop" --replace-quiet "${upstream}/bin/" "$out/bin/"
+          fi
+        done
+      '';
+      inherit (upstream) pname version meta;
+      passthru = (upstream.passthru or { }) // {
         sandboxed-sh = upstream.passthru.core;
       };
-    });
+    };
   sandboxed-sh = final.orb-desktop.passthru.sandboxed-sh;
   scribe-desktop = inputs.scribe.packages.${final.stdenv.hostPlatform.system}.scribe-desktop;
   scribe = final.scribe-desktop;

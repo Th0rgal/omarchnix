@@ -4,11 +4,15 @@ keyboard/gesture shortcuts to omarchy-shell's notification deck.
 
 Design invariants:
 - Zero chrome at rest: the pill only appears when >= 2 dismissible (non-Orb)
-  notifications are present AND the pointer hovers the deck or keyboard mode is
-  active.
-- Zero layout shift: anchored below the deck inside the same PanelWindow and
-  hover/input mask, below hoverArea's z-order so moving the pointer onto the
-  pill never flickers collapseGrace.
+  notifications are present AND the pointer hovers the deck (or its left
+  hover cushion / brief grace window) or keyboard mode is active.
+- Always reachable on full-screen stacks: anchored below the deck when room
+  allows, and clamped above the bottom screen edge (at z: 2000 over the cards,
+  with higher background opacity for legibility) when notifications fill the
+  screen height.
+- Easy to reach from the left: a left/bottom hover cushion joins the input
+  mask only while the pill is shown, and a short grace timer prevents
+  accidental flicker while moving the pointer toward "Clear all".
 - Orb-safe by default: clicking "Clear all" or invoking `dismissAll` clears
   standard notifications while preserving live `orb_*` approval/decision cards.
   Shift+Click (or `dismissAll all`) clears everything including Orb cards.
@@ -231,8 +235,14 @@ def patch_service_qml(out: pathlib.Path) -> None:
     ])
     src = replace_once(src, old_ipc_dismiss_all, new_ipc_dismiss_all, "Service.qml IPC dismissAll/dismissGroup")
 
-    # Extend mask, clipper, and deck to host the subtle bottom floating Clear pill
+    # Extend surface width, mask, clipper, and deck to host the bottom floating Clear pill
+    # (clamped above the bottom screen edge when notifications fill the screen, with a left
+    # hover cushion + brief grace timer so moving slightly left of "Clear all" keeps it visible).
     old_mask_and_clipper = "\n".join([
+        "      // Constant width and full height, so the buffer is allocated once.",
+        "      anchors { top: true; bottom: true; right: true }",
+        "      implicitWidth: clipper.width + Style.space(10)",
+        "",
         "      mask: Region { item: surface.showingNotifications ? deck : null }",
         "",
         "      Item {",
@@ -261,19 +271,82 @@ def patch_service_qml(out: pathlib.Path) -> None:
         "          height: service.deckHeight",
     ])
     new_mask_and_clipper = "\n".join([
+        "      // Constant width and full height, so the buffer is allocated once.",
+        "      anchors { top: true; bottom: true; right: true }",
+        "      readonly property real clearPillLeftCushion: Style.space(48)",
+        "      readonly property real clearPillGuardTopPad: Style.space(24)",
+        "      readonly property real clearPillGuardBottomPad: Style.space(12)",
+        "      implicitWidth: clipper.width + clearPillLeftCushion",
+        "",
+        "      readonly property bool pointerNearDeck: hoverArea.containsMouse || clearGuardHover.containsMouse",
+        "      onPointerNearDeckChanged: {",
+        "        if (!surface.showingNotifications && !pointerNearDeck) return",
+        "        service.pointerIn = pointerNearDeck",
+        "        if (pointerNearDeck) {",
+        "          clearPillGrace.stop()",
+        "          service.pointerEntered(undefined)",
+        "          if (hoverArea.containsMouse)",
+        "            hoverArea.hoverAt(hoverArea.mouseX, hoverArea.mouseY)",
+        "          else",
+        '            service.hoverKey = ""',
+        "        } else {",
+        '          service.hoverKey = ""',
+        "          if (service.dismissibleCount >= 2) clearPillGrace.restart()",
+        "          service.pointerLeft()",
+        "        }",
+        "      }",
+        "",
+        "      Timer {",
+        "        id: clearPillGrace",
+        "        interval: 280",
+        "      }",
+        "",
+        "      Connections {",
+        "        target: service",
+        "        function onDismissibleCountChanged() {",
+        "          if (service.dismissibleCount < 2) clearPillGrace.stop()",
+        "        }",
+        "      }",
+        "",
         "      readonly property bool showClearPill: surface.showingNotifications",
         "          && service.dismissibleCount >= 2",
-        "          && (service.pointerIn || service.keyboardMode)",
+        "          && (service.pointerIn || clearPillGrace.running || service.keyboardMode)",
         "      readonly property real clearPillGap: Style.space(6)",
         "      readonly property real clearPillHeight: Style.space(26)",
-        "      readonly property real clearFooterRoom: showClearPill ? (clearPillGap + clearPillHeight) : 0",
+        "      readonly property real clearPillBottomMargin: Style.space(10)",
+        "      readonly property real availableDeckHeight: Math.max(0, surface.height - surface.margins.top)",
+        "      readonly property real maxClearPillY: Math.max(0, availableDeckHeight - clearPillHeight - clearPillBottomMargin)",
+        "      readonly property real clearPillY: Math.min(service.deckHeight + clearPillGap, maxClearPillY)",
+        "      readonly property bool clearPillOverlapsDeck: clearPillY < service.deckHeight",
         "",
-        "      mask: Region { item: surface.showingNotifications ? deck : null }",
+        "      mask: Region {",
+        "        item: surface.showingNotifications ? deck : null",
+        "        Region { item: surface.showClearPill ? clearPillGuard : null }",
+        "      }",
         "",
         "      Item {",
         "        focus: surface.takesKeyboard",
         "        Keys.onPressed: function(event) {",
         "          event.accepted = service.keyboardPressed(event.key, event.text, event.modifiers)",
+        "        }",
+        "      }",
+        "",
+        "      // Left/bottom hover cushion around the Clear pill so moving slightly left of",
+        "      // 'Clear all' keeps it visible. Only joins mask while showClearPill is true.",
+        "      Item {",
+        "        id: clearPillGuard",
+        "        visible: surface.showClearPill",
+        "        x: Math.max(0, clipper.x + deck.x - surface.clearPillLeftCushion)",
+        "        y: Math.max(0, clipper.y + deck.y + surface.clearPillY - surface.clearPillGuardTopPad)",
+        "        width: Math.max(0, (clipper.x + deck.x + deck.width) - x)",
+        "        height: Math.max(0, Math.min(surface.height, clipper.y + deck.y + surface.clearPillY + surface.clearPillHeight + surface.clearPillGuardBottomPad) - y)",
+        "",
+        "        MouseArea {",
+        "          id: clearGuardHover",
+        "          anchors.fill: parent",
+        "          hoverEnabled: true",
+        "          acceptedButtons: Qt.NoButton",
+        "          propagateComposedEvents: true",
         "        }",
         "      }",
         "",
@@ -293,9 +366,61 @@ def patch_service_qml(out: pathlib.Path) -> None:
         "          id: deck",
         "          x: clipper.motionInset",
         "          width: service.notificationWidth",
-        "          height: service.deckHeight + surface.clearFooterRoom",
+        "          height: surface.showClearPill",
+        "              ? Math.max(service.deckHeight, surface.clearPillY + surface.clearPillHeight)",
+        "              : service.deckHeight",
     ])
-    src = replace_once(src, old_mask_and_clipper, new_mask_and_clipper, "Service.qml clipper/deck clearFooterRoom")
+    src = replace_once(src, old_mask_and_clipper, new_mask_and_clipper, "Service.qml clipper/deck clearPill layout and hover guard")
+
+    # Coordinate hoverArea with clearPillGuard and prevent hovering clearPill from
+    # highlighting or switching notification cards underneath when clearPill overlaps the deck.
+    old_hover_at = "\n".join([
+        "            function hoverAt(x, y) {",
+        "              service.hoverX = x",
+        "              service.hoverY = y",
+        "              var places = service.placements",
+    ])
+    new_hover_at = "\n".join([
+        "            function hoverAt(x, y) {",
+        "              service.hoverX = x",
+        "              service.hoverY = y",
+        "              if (clearPill.visible && clearPill.pointerInItem(clearPill)) {",
+        '                service.hoverKey = ""',
+        "                return",
+        "              }",
+        "              var places = service.placements",
+    ])
+    src = replace_once(src, old_hover_at, new_hover_at, "Service.qml hoverAt suppress card hover under clearPill")
+
+    old_hover_handlers = "\n".join([
+        "            onContainsMouseChanged: {",
+        "              service.pointerIn = containsMouse",
+        "              if (containsMouse) {",
+        "                service.pointerEntered(undefined)",
+        "                hoverAt(mouseX, mouseY)",
+        "              } else {",
+        '                service.hoverKey = ""',
+        "                service.pointerLeft()",
+        "              }",
+        "            }",
+        "            onPositionChanged: function(mouse) {",
+        "              hoverAt(mouse.x, mouse.y)",
+    ])
+    new_hover_handlers = "\n".join([
+        "            onContainsMouseChanged: {",
+        "              if (containsMouse) {",
+        "                hoverAt(mouseX, mouseY)",
+        "              } else {",
+        "                service.hoverX = -1",
+        "                service.hoverY = -1",
+        '                service.hoverKey = ""',
+        "              }",
+        "            }",
+        "            onPositionChanged: function(mouse) {",
+        "              hoverAt(mouse.x, mouse.y)",
+        "              if (clearPill.visible && clearPill.pointerInItem(clearPill)) return",
+    ])
+    src = replace_once(src, old_hover_handlers, new_hover_handlers, "Service.qml hoverArea delegate pointerIn to pointerNearDeck")
 
     # Wire onGroupDismissed on Toast and add the subtle frosted Clear All pill inside deck
     old_toast_tail = "\n".join([
@@ -311,23 +436,27 @@ def patch_service_qml(out: pathlib.Path) -> None:
         "            }",
         "          }",
         "",
-        "          // Subtle frosted Clear pill: appears below the deck only on hover / keyboard mode",
-        "          // when >= 2 dismissible notifications are live (zero chrome at rest, zero layout shift).",
+        "          // Subtle frosted Clear pill: sits below the deck when room allows, or",
+        "          // floats over the bottom notification card when the stack fills the screen.",
         "          BorderSurface {",
         "            id: clearPill",
         "            z: 2000",
         "            anchors.right: parent.right",
-        "            y: service.deckHeight + surface.clearPillGap",
+        "            y: surface.clearPillY",
         "            height: surface.clearPillHeight",
         "            width: clearRow.implicitWidth",
         "            radius: Style.cornerRadius",
-        "            color: Commons.Color.notifications.background",
+        "            readonly property color baseBg: Commons.Color.notifications.background",
+        "            color: surface.clearPillOverlapsDeck",
+        "                ? Qt.rgba(baseBg.r, baseBg.g, baseBg.b, Math.max(baseBg.a, 0.92))",
+        "                : baseBg",
         '            borderSpec: Border.surfaceSpec("notifications", "border", Commons.Color.notifications.border, 1)',
         "            opacity: surface.showClearPill ? 1 : 0",
         "            visible: opacity > 0.01",
         "            enabled: surface.showClearPill",
         "            clip: true",
         "            Behavior on opacity { NumberAnimation { duration: Style.duration(150); easing.type: Easing.OutCubic } }",
+        "            Behavior on color { ColorAnimation { duration: Style.duration(120) } }",
         "",
         "            readonly property color dimColor: Qt.darker(Commons.Color.notifications.text, 1.4)",
         "            readonly property color ruleColor: Qt.rgba(dimColor.r, dimColor.g, dimColor.b, 0.35)",
@@ -341,6 +470,13 @@ def patch_service_qml(out: pathlib.Path) -> None:
         "              var o = item.mapToItem(deck, 0, 0)",
         "              return service.hoverX >= o.x && service.hoverX <= o.x + item.width",
         "                  && service.hoverY >= o.y && service.hoverY <= o.y + item.height",
+        "            }",
+        "",
+        "            // Absorb clicks on the pill border/divider so they never pass through",
+        "            // to a notification card behind clearPill on full-screen stacks.",
+        "            MouseArea {",
+        "              anchors.fill: parent",
+        "              acceptedButtons: Qt.AllButtons",
         "            }",
         "",
         "            Row {",

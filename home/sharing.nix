@@ -186,15 +186,14 @@ let
     else
       null;
 
-  usbShareHelperPkg =
-    pkgs.runCommand "omarchnix-usb-share" { } ''
-      mkdir -p "$out/bin"
-      cp --no-preserve=mode,ownership "${../pkgs/omarchnix-usb-share.py}" "$out/bin/omarchnix-usb-share"
-      substituteInPlace "$out/bin/omarchnix-usb-share" \
-        --replace-fail "@ADB_BIN@" "${pkgs.android-tools}/bin/adb"
-      sed -i "1s|^#!/usr/bin/env python3$|#!${pkgs.python3}/bin/python3|" "$out/bin/omarchnix-usb-share"
-      chmod 0755 "$out/bin/omarchnix-usb-share"
-    '';
+  usbShareHelperPkg = pkgs.runCommand "omarchnix-usb-share" { } ''
+    mkdir -p "$out/bin"
+    cp --no-preserve=mode,ownership "${../pkgs/omarchnix-usb-share.py}" "$out/bin/omarchnix-usb-share"
+    substituteInPlace "$out/bin/omarchnix-usb-share" \
+      --replace-fail "@ADB_BIN@" "${pkgs.android-tools}/bin/adb"
+    sed -i "1s|^#!/usr/bin/env python3$|#!${pkgs.python3}/bin/python3|" "$out/bin/omarchnix-usb-share"
+    chmod 0755 "$out/bin/omarchnix-usb-share"
+  '';
 
   omdropBinPath = if airdropActive then "${omdropPkg}/bin/omdrop" else "";
   quickshareBinPath = if quickshareActive then "${quicksharePkg}/bin/omarchy-quickshare" else "";

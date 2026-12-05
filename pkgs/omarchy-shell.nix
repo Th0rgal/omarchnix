@@ -496,75 +496,75 @@ pkgs.runCommandCC "omarchy-shell"
     };
   }
   ''
-    mkdir -p "$out/bin" "$out/share/fonts/truetype/omarchy"
-    ln -s "${omarchyShare}" "$out/share/omarchy"
+        mkdir -p "$out/bin" "$out/share/fonts/truetype/omarchy"
+        ln -s "${omarchyShare}" "$out/share/omarchy"
 
-    if [ -f "${omarchySrc}/default/fonts/omarchy/omarchy.ttf" ]; then
-      cp "${omarchySrc}/default/fonts/omarchy/omarchy.ttf" "$out/share/fonts/truetype/omarchy/omarchy.ttf"
+        if [ -f "${omarchySrc}/default/fonts/omarchy/omarchy.ttf" ]; then
+          cp "${omarchySrc}/default/fonts/omarchy/omarchy.ttf" "$out/share/fonts/truetype/omarchy/omarchy.ttf"
+        fi
+
+        # Compile zero-fork native IPC client directly as `$out/bin/omarchy-shell`
+        $CC -O2 -Wall -Wextra \
+          -DDEFAULT_OMARCHY_PATH="\"${omarchyShare}\"" \
+          -DDEFAULT_QS_BIN="\"$out/bin/qs\"" \
+          "${./omarchy-shell-fast/omarchy-shell-ipc.c}" \
+          -o "$out/bin/omarchy-shell"
+
+        # glib's gsettings only honours GSETTINGS_SCHEMA_DIR here, so point it at the
+        # gsettings-desktop-schemas store layout that omarchy-theme-set-gnome needs.
+        gsettings_schema_dir="$(echo "${pkgs.gsettings-desktop-schemas}"/share/gsettings-schemas/*/glib-2.0/schemas)"
+        for script in "$out/share/omarchy/bin"/*; do
+          [ -f "$script" ] || continue
+          script_name="$(basename "$script")"
+          [ "$script_name" = "omarchy-shell" ] && continue
+          case "$script_name" in
+            omarchy-shell-config|omarchy-sudo-keepalive|omarchy-branding-about-animation|omarchy-restart-gum)
+              ln -s "$script" "$out/bin/$script_name"
+              continue
+              ;;
+          esac
+          makeWrapper "$script" "$out/bin/$script_name" \
+            --set-default OMARCHY_PATH "${omarchyShare}" \
+            --prefix PATH : "$out/bin:${omarchyRuntimePath}" \
+            --prefix GI_TYPELIB_PATH : "${pkgs.glib.out}/lib/girepository-1.0" \
+            --prefix QT_PLUGIN_PATH : "${pkgs.qt6.qtimageformats}/lib/qt-6/plugins" \
+            --set-default GSETTINGS_SCHEMA_DIR "$gsettings_schema_dir" \
+            --prefix GIO_EXTRA_MODULES : "${pkgs.dconf.lib}/lib/gio/modules" \
+            --prefix XDG_DATA_DIRS : "${pkgs.gsettings-desktop-schemas}/share"
+        done
+
+        # Strip non-existent XDG_DATA_DIRS entries before starting Quickshell:
+        # DesktopEntries falls back to watching the nearest existing ancestor
+        # (e.g. $HOME or /nix for missing Nix profile paths), causing every
+        # $HOME metadata touch to fire valuesChanged() and rescan icons/apps.
+        write_qs_wrapper() {
+          local target="$1" dest="$2"
+          cat > "$dest" <<EOF
+    #!${pkgs.bash}/bin/bash
+    export GI_TYPELIB_PATH="${pkgs.glib.out}/lib/girepository-1.0\''${GI_TYPELIB_PATH:+:\$GI_TYPELIB_PATH}"
+    export QT_PLUGIN_PATH="${pkgs.qt6.qtimageformats}/lib/qt-6/plugins\''${QT_PLUGIN_PATH:+:\$QT_PLUGIN_PATH}"
+    EOF
+          cat >> "$dest" <<'QSWRAP'
+    if [ -n "''${XDG_DATA_DIRS:-}" ]; then
+      _qs_xdg=""
+      _qs_ifs="$IFS"
+      IFS=":"
+      for _qs_d in $XDG_DATA_DIRS; do
+        [ -n "$_qs_d" ] && [ -d "$_qs_d" ] && _qs_xdg="''${_qs_xdg:+$_qs_xdg:}$_qs_d"
+      done
+      IFS="$_qs_ifs"
+      [ -n "$_qs_xdg" ] && export XDG_DATA_DIRS="$_qs_xdg"
+      unset _qs_xdg _qs_ifs _qs_d
     fi
+    QSWRAP
+          printf 'exec %q "$@"\n' "$target" >> "$dest"
+          chmod +x "$dest"
+        }
 
-    # Compile zero-fork native IPC client directly as `$out/bin/omarchy-shell`
-    $CC -O2 -Wall -Wextra \
-      -DDEFAULT_OMARCHY_PATH="\"${omarchyShare}\"" \
-      -DDEFAULT_QS_BIN="\"$out/bin/qs\"" \
-      "${./omarchy-shell-fast/omarchy-shell-ipc.c}" \
-      -o "$out/bin/omarchy-shell"
-
-    # glib's gsettings only honours GSETTINGS_SCHEMA_DIR here, so point it at the
-    # gsettings-desktop-schemas store layout that omarchy-theme-set-gnome needs.
-    gsettings_schema_dir="$(echo "${pkgs.gsettings-desktop-schemas}"/share/gsettings-schemas/*/glib-2.0/schemas)"
-    for script in "$out/share/omarchy/bin"/*; do
-      [ -f "$script" ] || continue
-      script_name="$(basename "$script")"
-      [ "$script_name" = "omarchy-shell" ] && continue
-      case "$script_name" in
-        omarchy-shell-config|omarchy-sudo-keepalive|omarchy-branding-about-animation|omarchy-restart-gum)
-          ln -s "$script" "$out/bin/$script_name"
-          continue
-          ;;
-      esac
-      makeWrapper "$script" "$out/bin/$script_name" \
-        --set-default OMARCHY_PATH "${omarchyShare}" \
-        --prefix PATH : "$out/bin:${omarchyRuntimePath}" \
-        --prefix GI_TYPELIB_PATH : "${pkgs.glib.out}/lib/girepository-1.0" \
-        --prefix QT_PLUGIN_PATH : "${pkgs.qt6.qtimageformats}/lib/qt-6/plugins" \
-        --set-default GSETTINGS_SCHEMA_DIR "$gsettings_schema_dir" \
-        --prefix GIO_EXTRA_MODULES : "${pkgs.dconf.lib}/lib/gio/modules" \
-        --prefix XDG_DATA_DIRS : "${pkgs.gsettings-desktop-schemas}/share"
-    done
-
-    # Strip non-existent XDG_DATA_DIRS entries before starting Quickshell:
-    # DesktopEntries falls back to watching the nearest existing ancestor
-    # (e.g. $HOME or /nix for missing Nix profile paths), causing every
-    # $HOME metadata touch to fire valuesChanged() and rescan icons/apps.
-    write_qs_wrapper() {
-      local target="$1" dest="$2"
-      cat > "$dest" <<EOF
-#!${pkgs.bash}/bin/bash
-export GI_TYPELIB_PATH="${pkgs.glib.out}/lib/girepository-1.0\''${GI_TYPELIB_PATH:+:\$GI_TYPELIB_PATH}"
-export QT_PLUGIN_PATH="${pkgs.qt6.qtimageformats}/lib/qt-6/plugins\''${QT_PLUGIN_PATH:+:\$QT_PLUGIN_PATH}"
-EOF
-      cat >> "$dest" <<'QSWRAP'
-if [ -n "''${XDG_DATA_DIRS:-}" ]; then
-  _qs_xdg=""
-  _qs_ifs="$IFS"
-  IFS=":"
-  for _qs_d in $XDG_DATA_DIRS; do
-    [ -n "$_qs_d" ] && [ -d "$_qs_d" ] && _qs_xdg="''${_qs_xdg:+$_qs_xdg:}$_qs_d"
-  done
-  IFS="$_qs_ifs"
-  [ -n "$_qs_xdg" ] && export XDG_DATA_DIRS="$_qs_xdg"
-  unset _qs_xdg _qs_ifs _qs_d
-fi
-QSWRAP
-      printf 'exec %q "$@"\n' "$target" >> "$dest"
-      chmod +x "$dest"
-    }
-
-    write_qs_wrapper "${pkgs.quickshell}/bin/quickshell" "$out/bin/quickshell"
-    if [ -x "${pkgs.quickshell}/bin/qs" ]; then
-      write_qs_wrapper "${pkgs.quickshell}/bin/qs" "$out/bin/qs"
-    else
-      ln -s "$out/bin/quickshell" "$out/bin/qs"
-    fi
+        write_qs_wrapper "${pkgs.quickshell}/bin/quickshell" "$out/bin/quickshell"
+        if [ -x "${pkgs.quickshell}/bin/qs" ]; then
+          write_qs_wrapper "${pkgs.quickshell}/bin/qs" "$out/bin/qs"
+        else
+          ln -s "$out/bin/quickshell" "$out/bin/qs"
+        fi
   ''

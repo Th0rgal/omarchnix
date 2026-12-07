@@ -792,6 +792,55 @@ class MacMeshDaemon:
         self.broadcast_snapshot()
         return {"ok": True, "auto_approve": self.auto_approve}
 
+    async def _notify_pending_request(self, req: dict[str, Any]) -> None:
+        rid = str(req.get("id") or "")
+        if not rid:
+            return
+        notify_bin = shutil.which("notify-send") or "/run/current-system/sw/bin/notify-send"
+        if not os.path.exists(notify_bin):
+            return
+        label = str(req.get("requester_label") or req.get("mission_id") or "Orb Mission")
+        scope = str(req.get("requested_scope") or "sandbox_ssh")
+        reason = str(req.get("reason") or "")
+        target = "thomas" if scope == "host_ssh" else "sandbox"
+        ttl = max(1, min(240, int(req.get("ttl_minutes") or 60)))
+        sess = bool(req.get("session_scoped", True))
+        approve_label = f"Approve ({'Host' if target == 'thomas' else ('Preview' if scope == 'preview' else 'Sandbox')})"
+        proc = None
+        try:
+            proc = await asyncio.create_subprocess_exec(
+                "runuser", "-u", DESKTOP_USER, "--",
+                "env",
+                f"XDG_RUNTIME_DIR=/run/user/{DESKTOP_UID}",
+                f"DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/{DESKTOP_UID}/bus",
+                notify_bin,
+                "-a", "Mac Tether",
+                "-u", "critical",
+                "-t", "30000",
+                "--wait",
+                f"--action=approve={approve_label}",
+                "--action=deny=Deny",
+                f"Mac Tether Request · {label}",
+                f"[{scope}] {reason}",
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.DEVNULL,
+            )
+            stdout, _ = await asyncio.wait_for(proc.communicate(), timeout=360.0)
+            action = stdout.decode("utf-8", errors="replace").strip()
+            if action == "approve":
+                await self.approve_request(rid, target, ttl, sess)
+            elif action == "deny":
+                await self.deny_request(rid)
+        except asyncio.TimeoutError:
+            if proc is not None and proc.returncode is None:
+                try:
+                    proc.terminate()
+                except Exception:
+                    pass
+        except Exception as exc:
+            self.core_error = f"Notification action failed: {str(exc)[:140]}"
+            self.broadcast_snapshot()
+
     def ingest_core_requests(self, items: list[dict[str, Any]]) -> None:
         now = int(time.time())
         self.requests = items
@@ -806,14 +855,17 @@ class MacMeshDaemon:
                     self._schedule_auto_approve(r)
                 elif rid not in self.notified_ids:
                     self.notified_ids.add(rid)
-                    label = r.get("requester_label") or r.get("mission_id") or "Orb Mission"
-                    scope = r.get("requested_scope") or "sandbox_ssh"
-                    reason = r.get("reason") or ""
-                    send_desktop_notification(
-                        f"Mac Tether Request · {label}",
-                        f"[{scope}] {reason}",
-                        urgency="critical",
-                    )
+                    if self._async_loop is not None:
+                        self._async_loop.create_task(self._notify_pending_request(dict(r)))
+                    else:
+                        label = r.get("requester_label") or r.get("mission_id") or "Orb Mission"
+                        scope = r.get("requested_scope") or "sandbox_ssh"
+                        reason = r.get("reason") or ""
+                        send_desktop_notification(
+                            f"Mac Tether Request · {label}",
+                            f"[{scope}] {reason}",
+                            urgency="critical",
+                        )
             if state == "approved" and int(r.get("expires_at") or 0) > now:
                 live_approved_ids.add(rid)
         # Reap any local lease revoked/expired on Core (e.g. mission stopped!)

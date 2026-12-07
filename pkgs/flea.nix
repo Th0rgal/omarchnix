@@ -1,7 +1,7 @@
 {
   lib,
   rustPlatform,
-  fetchurl,
+  fetchFromGitHub,
   pkg-config,
   makeWrapper,
   patchelf,
@@ -29,6 +29,7 @@
   cairo,
   gdk-pixbuf,
   libheif,
+  libjpeg_turbo,
   wayland,
   libxkbcommon,
   libxcb,
@@ -66,6 +67,7 @@ let
     mpv-unwrapped
     ffmpegthumbnailer
     libheif
+    libjpeg_turbo
     gdk-pixbuf
     glib.out
     fontconfig.lib
@@ -86,6 +88,7 @@ let
     xdg-terminal-exec
     ffmpeg
     ffmpegthumbnailer
+    gdk-pixbuf
     _7zz
     libarchive
     imagemagick
@@ -100,6 +103,8 @@ let
 
   runtimeDataDirs = lib.makeSearchPath "share" [
     shared-mime-info
+    gdk-pixbuf
+    ffmpegthumbnailer
     morewaita-icon-theme
     adwaita-icon-theme
     hicolor-icon-theme
@@ -107,14 +112,16 @@ let
 in
 rustPlatform.buildRustPackage (finalAttrs: {
   pname = "flea";
-  version = "0.4.2";
+  version = "0.4.3-th0rgal.3";
 
-  src = fetchurl {
-    url = "https://github.com/thisisgm/flea/releases/download/v${finalAttrs.version}/flea-v${finalAttrs.version}.tar.gz";
-    hash = "sha256-5Ouf8oMS+vtPkMbpsX5kL0hWwW/2lX4cEGtOcgmFuEM=";
+  src = fetchFromGitHub {
+    owner = "Th0rgal";
+    repo = "flea";
+    rev = "10f015cfe11c0ac251dd8b3082786fbd5c970196";
+    hash = "sha256-fXLhVIt855wHzpirn8+HFJ0t57ZE//0a+NHAhcCYRyg=";
   };
 
-  cargoHash = "sha256-z64BjWipyFhkrgtown7VTg3G1pcs5NV4adCPXLMrR0Q=";
+  cargoHash = "sha256-Hj7lC1WrUD+amqV+AKoAuIs88HYjCeWYTbWGcPVCpCw=";
 
   cargoBuildFlags = [
     "--workspace"
@@ -143,6 +150,7 @@ rustPlatform.buildRustPackage (finalAttrs: {
     glib
     gdk-pixbuf
     libheif
+    libjpeg_turbo
     wayland
     libxkbcommon
     libxcb
@@ -264,8 +272,11 @@ rustPlatform.buildRustPackage (finalAttrs: {
       --replace-fail 'pub(crate) const CALL_DEADLINE: Duration = Duration::from_secs(5);' 'pub(crate) const CALL_DEADLINE: Duration = Duration::from_secs(15);' \
       --replace-fail 'pub(crate) const BULK_DEADLINE: Duration = Duration::from_secs(15);' 'pub(crate) const BULK_DEADLINE: Duration = Duration::from_secs(30);' \
       --replace-fail 'pub(super) const STUCK_TTL: Duration = Duration::from_secs(30);' 'pub(super) const STUCK_TTL: Duration = Duration::from_secs(5);' \
-      --replace-fail $'    let worker = std::sync::Arc::clone(&decided);\n    let (tx, rx) = std::sync::mpsc::channel();\n    std::thread::spawn(move || {\n        let value = f();\n        if worker.worker_claim() {\n            let _ = tx.send(value);\n        } else {\n            late(value);\n        }\n    });' $'    let worker = std::sync::Arc::clone(&decided);\n    let worker_mount = mount.clone();\n    let (tx, rx) = std::sync::mpsc::channel();\n    std::thread::spawn(move || {\n        let value = f();\n        if worker.worker_claim() {\n            let _ = tx.send(value);\n        } else {\n            clear_stuck(&worker_mount);\n            late(value);\n        }\n    });' \
-      --replace-fail 'call_with_flag(&path_buf, body, "scan", CALL_DEADLINE, STUCK_TTL,' 'call_with_flag(&path_buf, body, "scan", BULK_DEADLINE, STUCK_TTL,'
+      --replace-fail $'    let worker = std::sync::Arc::clone(&decided);\n    let (tx, rx) = std::sync::mpsc::channel();\n    std::thread::spawn(move || {\n        let value = f();\n        if worker.worker_claim() {\n            let _ = tx.send(value);\n        } else {\n            late(value);\n        }\n    });' $'    let worker = std::sync::Arc::clone(&decided);\n    let worker_mount = mount.clone();\n    let (tx, rx) = std::sync::mpsc::channel();\n    std::thread::spawn(move || {\n        let value = f();\n        if worker.worker_claim() {\n            let _ = tx.send(value);\n        } else {\n            clear_stuck(&worker_mount);\n            late(value);\n        }\n    });'
+
+    substituteInPlace src/backend/iomount_listing.rs \
+      --replace-fail 'use super::{call_with_flag, CALL_DEADLINE, STUCK_TTL};' 'use super::{call_with_flag, BULK_DEADLINE, STUCK_TTL};' \
+      --replace-fail '        CALL_DEADLINE,' '        BULK_DEADLINE,'
 
     substituteInPlace crates/flea-gui/src/window/startup.rs \
       --replace-fail 'pub const LISTING_WAIT_MS: u64 = 10_000;' 'pub const LISTING_WAIT_MS: u64 = 25_000;'
@@ -301,6 +312,11 @@ rustPlatform.buildRustPackage (finalAttrs: {
 
     install -Dm755 target/*/release/flea "$out/bin/flea"
     install -Dm755 target/*/release/flea-gui "$out/bin/flea-gui"
+
+    # Flea invokes the upstream 7-Zip CLI as `7z`, while Nixpkgs packages the
+    # same executable as `7zz`. Keep Flea's format probe and archive jobs able
+    # to resolve the command through the wrapped runtime PATH.
+    ln -s "${_7zz}/bin/7zz" "$out/bin/7z"
 
     install -Dm755 tools/flea-gio-auth "$out/lib/flea/flea-gio-auth"
     substituteInPlace "$out/lib/flea/flea-gio-auth" \
@@ -371,7 +387,7 @@ rustPlatform.buildRustPackage (finalAttrs: {
 
   meta = {
     description = "Fast, keyboard-first GPUI/Vulkan file manager for Omarchy";
-    homepage = "https://github.com/thisisgm/flea";
+    homepage = "https://github.com/Th0rgal/flea";
     license = with lib.licenses; [
       mit
       asl20

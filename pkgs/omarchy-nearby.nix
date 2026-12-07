@@ -26,6 +26,9 @@ let
     sourceRoot = "${omarchyNearbySrc.name or "source"}/backend";
     cargoLock.lockFile = "${omarchyNearbySrc}/backend/Cargo.lock";
 
+    nativeBuildInputs = [ pkgs.pkg-config ];
+    buildInputs = [ pkgs.aws-lc ];
+
     doCheck = false;
 
     passthru = {

@@ -212,7 +212,10 @@ pkgs.rustPlatform.buildRustPackage {
   cargoLock.lockFile = ./oura-daemon/Cargo.lock;
 
   nativeBuildInputs = [ pkgs.pkg-config ];
-  buildInputs = [ pkgs.dbus ];
+  buildInputs = [
+    pkgs.dbus
+    pkgs.sqlite
+  ];
 
   cargoBuildFlags = [
     "--package"

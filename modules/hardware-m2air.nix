@@ -172,17 +172,20 @@ in
 
         # The AVD VA-API driver dropped the memory Chromium exports before the
         # first decode and freed frames on vaDestroyContext(), so Helium showed
-        # green video. Patch it so Chromium-based browsers get working AVD
-        # hardware decode (H.264/HEVC/VP9). mkAfter: runs after the overlay
-        # that defines the package.
+        # green video. Patch `libva-v4l2_request-sofus13` when the Asahi overlay
+        # provides it (newer nixos-apple-silicon switched to `asahi-va-driver`).
+        # mkAfter: runs after the overlay that defines the package.
         nixpkgs.overlays = lib.mkAfter [
-          (_final: prev: {
-            libva-v4l2_request-sofus13 = prev.libva-v4l2_request-sofus13.overrideAttrs (old: {
-              patches = (old.patches or [ ]) ++ [
-                ../pkgs/patches/libva-v4l2-request-avd-exported-surfaces.patch
-              ];
-            });
-          })
+          (
+            _final: prev:
+            lib.optionalAttrs (prev ? libva-v4l2_request-sofus13) {
+              libva-v4l2_request-sofus13 = prev.libva-v4l2_request-sofus13.overrideAttrs (old: {
+                patches = (old.patches or [ ]) ++ [
+                  ../pkgs/patches/libva-v4l2-request-avd-exported-surfaces.patch
+                ];
+              });
+            }
+          )
         ];
 
         services.pipewire.wireplumber.configPackages = [

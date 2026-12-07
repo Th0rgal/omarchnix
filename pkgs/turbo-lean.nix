@@ -13,7 +13,9 @@
   gnutar,
   lld,
   makeWrapper,
+  pkg-config,
   procps,
+  sqlite,
   zstd,
   turboLeanSrc ? fetchFromGitHub {
     owner = "Th0rgal";
@@ -131,7 +133,12 @@ let
       lld
       binutils
       git
+      pkg-config
       zstd
+    ];
+
+    buildInputs = [
+      sqlite
     ];
 
     env = {

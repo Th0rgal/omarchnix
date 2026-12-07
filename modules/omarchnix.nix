@@ -373,6 +373,7 @@ in
     (lib.mkIf (cfg.enable && cfg.desktop.enable && cfg.desktop.autostartTty.enable) (
       let
         tty = cfg.desktop.autostartTty.tty;
+        ttyNum = lib.removePrefix "tty" tty;
         user = cfg.desktop.user;
         userGroup = config.users.users.${user}.group;
         runtimeDir = "/run/user/${toString config.users.users.${user}.uid}";
@@ -495,6 +496,10 @@ in
             # still honoured and does not loop.
             Restart = "always";
             RestartSec = 3;
+            # Switch the active VT to this session's TTY before uwsm/Hyprland
+            # opens the logind seat (e.g. when bootvine is still holding tty12),
+            # preventing Aquamarine's 5s "Session is not active" SIGABRT crash.
+            ExecStartPre = lib.mkIf (ttyNum != tty) "+${pkgs.kbd}/bin/chvt ${ttyNum}";
             ExecStart = sessionScript;
           };
         };

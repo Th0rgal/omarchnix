@@ -159,13 +159,17 @@ if stdenv.hostPlatform.isLinux then
                       vx = 0; vy = 0;
                   };
                   const findScroller = (el, horiz) => {
-                      for (let n = el; n && n !== document.documentElement; n = n.parentElement) {
-                          const can = horiz ? (n.scrollWidth > n.clientWidth + 1) : (n.scrollHeight > n.clientHeight + 1);
-                          if (can) {
-                              const cs = getComputedStyle(n);
-                              const ov = horiz ? cs.overflowX : cs.overflowY;
-                              if (ov === 'auto' || ov === 'scroll' || ov === 'overlay') return n;
+                      let n = el;
+                      while (n && n !== document.documentElement) {
+                          if (n instanceof Element) {
+                              const can = horiz ? (n.scrollWidth > n.clientWidth + 1) : (n.scrollHeight > n.clientHeight + 1);
+                              if (can) {
+                                  const cs = getComputedStyle(n);
+                                  const ov = horiz ? cs.overflowX : cs.overflowY;
+                                  if (ov === 'auto' || ov === 'scroll' || ov === 'overlay') return n;
+                              }
                           }
+                          n = n.parentElement || (n.getRootNode && n.getRootNode().host) || null;
                       }
                       const se = document.scrollingElement;
                       if (se && (horiz ? se.scrollWidth > se.clientWidth + 1 : se.scrollHeight > se.clientHeight + 1)) return se;
@@ -192,14 +196,15 @@ if stdenv.hostPlatform.isLinux then
                       raf = requestAnimationFrame(step);
                   };
                   window.addEventListener('wheel', (e) => {
-                      if (!e.isTrusted || e.ctrlKey || e.metaKey || e.altKey) return;
+                      if (!e.isTrusted || e.defaultPrevented || e.ctrlKey || e.metaKey || e.altKey) return;
                       const dx = e.deltaX, dy = e.deltaY;
                       if (!dx && !dy) return;
                       stop();
                       const now = performance.now();
                       ring.push({ t: now, dx, dy });
                       while (ring.length > 12 || (ring.length && now - ring[0].t > 85)) ring.shift();
-                      const el = e.target instanceof Element ? e.target : null;
+                      const rawTarget = (e.composedPath && e.composedPath()[0]) || e.target;
+                      const el = rawTarget instanceof Element ? rawTarget : null;
                       tx = Math.abs(dx) > 0 ? findScroller(el, true) : null;
                       ty = Math.abs(dy) > 0 ? findScroller(el, false) : null;
                       if (!tx && !ty) return;
@@ -227,7 +232,7 @@ if stdenv.hostPlatform.isLinux then
                           lastT = performance.now();
                           raf = requestAnimationFrame(step);
                       }, 45);
-                  }, { passive: true, capture: true });
+                  }, { passive: true });
                   window.addEventListener('pointerdown', stop, { passive: true, capture: true });
                   window.addEventListener('keydown', stop, { passive: true, capture: true });
               })();`).catch(() => {});

@@ -78,7 +78,11 @@ let
     noise = 0.014;
     vibrancy = 0.25;
     vibrancy_darkness = 0.25;
-    popups = true;
+    # Disable blur on xdg_popup surfaces (Electron/Chromium/GTK context menus):
+    # their CSD drop-shadow margins exceed ignorealpha, producing a blurry
+    # rounded halo around right-click menus. Omarchy Shell panels use
+    # wlr-layer-shell (`layer_rule`), so they keep full frosted-glass blur.
+    popups = false;
     popups_ignorealpha = 0.05;
     special = true;
   };

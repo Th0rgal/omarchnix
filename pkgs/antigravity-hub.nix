@@ -144,66 +144,86 @@ if stdenv.hostPlatform.isLinux then
               }
           };
           win.webContents.on('did-finish-load', lowerRendererOomScore);
-          const installHorizontalScrollInertia = () => {
+          const installScrollInertia = () => {
               if (process.platform !== 'linux' || win.isDestroyed()) {
                   return;
               }
               void win.webContents.executeJavaScript(`(() => {
-                  if (window.__omarchnixHScrollInertia) return;
-                  window.__omarchnixHScrollInertia = true;
+                  if (window.__omarchnixScrollInertia) return;
+                  window.__omarchnixScrollInertia = true;
                   const ring = [];
-                  let target = null, vx = 0, raf = 0, timer = 0, lastT = 0;
+                  let tx = null, ty = null, vx = 0, vy = 0, raf = 0, timer = 0, lastT = 0;
                   const stop = () => {
                       if (raf) { cancelAnimationFrame(raf); raf = 0; }
                       if (timer) { clearTimeout(timer); timer = 0; }
-                      vx = 0;
+                      vx = 0; vy = 0;
                   };
-                  const findHScroller = (el) => {
+                  const findScroller = (el, horiz) => {
                       for (let n = el; n && n !== document.documentElement; n = n.parentElement) {
-                          if (n.scrollWidth > n.clientWidth + 1) {
-                              const ox = getComputedStyle(n).overflowX;
-                              if (ox === 'auto' || ox === 'scroll' || ox === 'overlay') return n;
+                          const can = horiz ? (n.scrollWidth > n.clientWidth + 1) : (n.scrollHeight > n.clientHeight + 1);
+                          if (can) {
+                              const cs = getComputedStyle(n);
+                              const ov = horiz ? cs.overflowX : cs.overflowY;
+                              if (ov === 'auto' || ov === 'scroll' || ov === 'overlay') return n;
                           }
                       }
+                      const se = document.scrollingElement;
+                      if (se && (horiz ? se.scrollWidth > se.clientWidth + 1 : se.scrollHeight > se.clientHeight + 1)) return se;
                       return null;
                   };
                   const step = (now) => {
                       raf = 0;
-                      if (!target || !target.isConnected) { stop(); return; }
                       const dt = Math.min(48, Math.max(4, now - lastT));
                       lastT = now;
-                      const prev = target.scrollLeft;
-                      target.scrollLeft = prev + vx * dt;
-                      vx *= Math.exp(-dt / 320);
-                      if (Math.abs(vx) < 0.02 || Math.abs(target.scrollLeft - prev) < 0.05) { stop(); return; }
+                      let moved = false;
+                      if (tx && tx.isConnected && Math.abs(vx) >= 0.02) {
+                          const prev = tx.scrollLeft;
+                          tx.scrollLeft = prev + vx * dt;
+                          if (Math.abs(tx.scrollLeft - prev) >= 0.05) moved = true; else vx = 0;
+                      } else vx = 0;
+                      if (ty && ty.isConnected && Math.abs(vy) >= 0.02) {
+                          const prev = ty.scrollTop;
+                          ty.scrollTop = prev + vy * dt;
+                          if (Math.abs(ty.scrollTop - prev) >= 0.05) moved = true; else vy = 0;
+                      } else vy = 0;
+                      const decay = Math.exp(-dt / 320);
+                      vx *= decay; vy *= decay;
+                      if (!moved || Math.hypot(vx, vy) < 0.02) { stop(); return; }
                       raf = requestAnimationFrame(step);
                   };
                   window.addEventListener('wheel', (e) => {
                       if (!e.isTrusted || e.ctrlKey || e.metaKey || e.altKey) return;
                       const dx = e.deltaX, dy = e.deltaY;
-                      if (!dx || Math.abs(dx) <= Math.abs(dy) * 0.9) { stop(); ring.length = 0; return; }
+                      if (!dx && !dy) return;
                       stop();
                       const now = performance.now();
-                      ring.push({ t: now, dx });
+                      ring.push({ t: now, dx, dy });
                       while (ring.length > 12 || (ring.length && now - ring[0].t > 85)) ring.shift();
-                      target = findHScroller(e.target instanceof Element ? e.target : null);
-                      if (!target) return;
+                      const el = e.target instanceof Element ? e.target : null;
+                      tx = Math.abs(dx) > 0 ? findScroller(el, true) : null;
+                      ty = Math.abs(dy) > 0 ? findScroller(el, false) : null;
+                      if (!tx && !ty) return;
                       timer = setTimeout(() => {
                           timer = 0;
-                          if (!target || ring.length < 2) { ring.length = 0; return; }
+                          if (ring.length < 2) { ring.length = 0; return; }
                           const tNow = performance.now();
                           const recent = ring.filter(s => tNow - s.t <= 140);
                           ring.length = 0;
                           if (recent.length < 2) return;
                           const span = recent[recent.length - 1].t - recent[0].t;
                           if (span < 4) return;
-                          let sum = 0;
-                          for (const s of recent) sum += s.dx;
-                          let v = sum / span;
-                          const spd = Math.abs(v);
+                          let sx = 0, sy = 0;
+                          for (const s of recent) { sx += s.dx; sy += s.dy; }
+                          let nvx = tx ? sx / span : 0;
+                          let nvy = ty ? sy / span : 0;
+                          const spd = Math.hypot(nvx, nvy);
                           if (spd < 0.12) return;
-                          if (spd > 0.55) v *= 1 + 0.35 * Math.min((spd - 0.55) / 1.8, 2.0);
-                          vx = Math.max(-18, Math.min(18, v));
+                          if (spd > 0.55) {
+                              const gain = 1 + 0.35 * Math.min((spd - 0.55) / 1.8, 2.0);
+                              nvx *= gain; nvy *= gain;
+                          }
+                          vx = Math.max(-18, Math.min(18, nvx));
+                          vy = Math.max(-18, Math.min(18, nvy));
                           lastT = performance.now();
                           raf = requestAnimationFrame(step);
                       }, 45);
@@ -212,7 +232,7 @@ if stdenv.hostPlatform.isLinux then
                   window.addEventListener('keydown', stop, { passive: true, capture: true });
               })();`).catch(() => {});
           };
-          win.webContents.on('dom-ready', installHorizontalScrollInertia);
+          win.webContents.on('dom-ready', installScrollInertia);
           let lastRendererRecoveryMs = 0;
           win.webContents.on('render-process-gone', (_event, details) => {
               const reason = details && details.reason;

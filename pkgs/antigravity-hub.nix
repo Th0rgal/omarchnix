@@ -144,6 +144,75 @@ if stdenv.hostPlatform.isLinux then
               }
           };
           win.webContents.on('did-finish-load', lowerRendererOomScore);
+          const installHorizontalScrollInertia = () => {
+              if (process.platform !== 'linux' || win.isDestroyed()) {
+                  return;
+              }
+              void win.webContents.executeJavaScript(`(() => {
+                  if (window.__omarchnixHScrollInertia) return;
+                  window.__omarchnixHScrollInertia = true;
+                  const ring = [];
+                  let target = null, vx = 0, raf = 0, timer = 0, lastT = 0;
+                  const stop = () => {
+                      if (raf) { cancelAnimationFrame(raf); raf = 0; }
+                      if (timer) { clearTimeout(timer); timer = 0; }
+                      vx = 0;
+                  };
+                  const findHScroller = (el) => {
+                      for (let n = el; n && n !== document.documentElement; n = n.parentElement) {
+                          if (n.scrollWidth > n.clientWidth + 1) {
+                              const ox = getComputedStyle(n).overflowX;
+                              if (ox === 'auto' || ox === 'scroll' || ox === 'overlay') return n;
+                          }
+                      }
+                      return null;
+                  };
+                  const step = (now) => {
+                      raf = 0;
+                      if (!target || !target.isConnected) { stop(); return; }
+                      const dt = Math.min(48, Math.max(4, now - lastT));
+                      lastT = now;
+                      const prev = target.scrollLeft;
+                      target.scrollLeft = prev + vx * dt;
+                      vx *= Math.exp(-dt / 320);
+                      if (Math.abs(vx) < 0.02 || Math.abs(target.scrollLeft - prev) < 0.05) { stop(); return; }
+                      raf = requestAnimationFrame(step);
+                  };
+                  window.addEventListener('wheel', (e) => {
+                      if (!e.isTrusted || e.ctrlKey || e.metaKey || e.altKey) return;
+                      const dx = e.deltaX, dy = e.deltaY;
+                      if (!dx || Math.abs(dx) <= Math.abs(dy) * 0.9) { stop(); ring.length = 0; return; }
+                      stop();
+                      const now = performance.now();
+                      ring.push({ t: now, dx });
+                      while (ring.length > 12 || (ring.length && now - ring[0].t > 85)) ring.shift();
+                      target = findHScroller(e.target instanceof Element ? e.target : null);
+                      if (!target) return;
+                      timer = setTimeout(() => {
+                          timer = 0;
+                          if (!target || ring.length < 2) { ring.length = 0; return; }
+                          const tNow = performance.now();
+                          const recent = ring.filter(s => tNow - s.t <= 140);
+                          ring.length = 0;
+                          if (recent.length < 2) return;
+                          const span = recent[recent.length - 1].t - recent[0].t;
+                          if (span < 4) return;
+                          let sum = 0;
+                          for (const s of recent) sum += s.dx;
+                          let v = sum / span;
+                          const spd = Math.abs(v);
+                          if (spd < 0.12) return;
+                          if (spd > 0.55) v *= 1 + 0.35 * Math.min((spd - 0.55) / 1.8, 2.0);
+                          vx = Math.max(-18, Math.min(18, v));
+                          lastT = performance.now();
+                          raf = requestAnimationFrame(step);
+                      }, 45);
+                  }, { passive: true, capture: true });
+                  window.addEventListener('pointerdown', stop, { passive: true, capture: true });
+                  window.addEventListener('keydown', stop, { passive: true, capture: true });
+              })();`).catch(() => {});
+          };
+          win.webContents.on('dom-ready', installHorizontalScrollInertia);
           let lastRendererRecoveryMs = 0;
           win.webContents.on('render-process-gone', (_event, details) => {
               const reason = details && details.reason;
@@ -319,6 +388,7 @@ if stdenv.hostPlatform.isLinux then
         --replace-fail "${antigravity-hub}" "$out"
       makeShellWrapper "$out/bin/.antigravity-orig" "$out/bin/antigravity" \
         --set-default GTK_USE_PORTAL "1" \
+        --add-flags "--overscroll-history-navigation=0" \
         --add-flags "\''${NIXOS_OZONE_WL:+\''${WAYLAND_DISPLAY:+--enable-wayland-ime=true --wayland-text-input-version=3}}"
     '';
   }

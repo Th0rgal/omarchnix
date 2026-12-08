@@ -118,10 +118,6 @@ def patch_panel_qml(path: pathlib.Path) -> None:
     portalAutoProbe.restart()
   }
 
-  Component.onCompleted: {
-    schedulePortalProbe(true)
-  }
-
   onConnectionKeyChanged: {
     Qt.callLater(checkConnectivity)
     schedulePortalProbe(true)

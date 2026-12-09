@@ -90,14 +90,26 @@ in
   config = lib.mkIf cfg.enable (
     lib.mkMerge [
       (lib.mkIf config.services.avahi.enable {
-        systemd.services.avahi-daemon.serviceConfig = {
-          ReadWritePaths = [ "/run/avahi-daemon" ];
-          # Avahi checks for a stale PID before dropping root. The restricted
-          # root process cannot unlink it in the avahi-owned directory. Run
-          # the same check as the owner first; it returns 1 when no daemon runs.
-          ExecStartPre = [
-            "-${pkgs.util-linux}/bin/setpriv --reuid=avahi --regid=avahi --clear-groups ${config.services.avahi.package}/sbin/avahi-daemon --check"
-          ];
+        systemd.services.avahi-daemon = {
+          requires = [ "avahi-pid-check.service" ];
+          after = [ "avahi-pid-check.service" ];
+          serviceConfig.ReadWritePaths = [ "/run/avahi-daemon" ];
+        };
+
+        # Avahi checks for a stale PID before dropping root. Run its check as
+        # the directory owner so it can unlink a dead daemon's PID file.
+        systemd.services.avahi-pid-check = {
+          description = "Check Avahi's runtime PID file";
+          after = [ "systemd-tmpfiles-setup.service" ];
+          serviceConfig = {
+            Type = "oneshot";
+            User = "avahi";
+            ExecStart = "${config.services.avahi.package}/sbin/avahi-daemon --check";
+            SuccessExitStatus = [ 1 ]; # No daemon is running.
+            ProtectSystem = "strict";
+            ReadWritePaths = [ "/run/avahi-daemon" ];
+            NoNewPrivileges = true;
+          };
         };
       })
 

@@ -4,10 +4,21 @@
   config,
   lib,
   pkgs,
+  osConfig ? { },
   ...
 }:
 let
   cfg = config.programs.omarchnix.cloudMounts;
+
+  # On-demand (low-resources) hosts attach boot units to the on-demand target
+  # instead of `default.target`, so a lingered user session stays bare until
+  # the target is explicitly started (`sidesystem-ctl services start`).
+  onDemandEnabled = osConfig.omarchnix.desktop.onDemand.enable or false;
+  onDemandTarget =
+    if onDemandEnabled then
+      [ (osConfig.omarchnix.desktop.onDemand.target or "sidesystem-services.target") ]
+    else
+      [ "default.target" ];
 
   mounts = {
     apple = {
@@ -124,7 +135,8 @@ let
         After = [ "network-online.target" ];
         ConditionPathExists = "%h/.config/rclone/rclone.conf";
         StartLimitIntervalSec = 0;
-      };
+      }
+      // lib.optionalAttrs onDemandEnabled { PartOf = onDemandTarget; };
       Service = {
         Type = "notify";
         Environment = [
@@ -141,7 +153,7 @@ let
         RestartSec = 10;
       };
       Install = {
-        WantedBy = [ "default.target" ];
+        WantedBy = onDemandTarget;
       };
     };
 

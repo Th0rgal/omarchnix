@@ -6,11 +6,20 @@
   config,
   lib,
   pkgs,
+  osConfig ? { },
   ...
 }:
 let
   cfg = config.programs.omarchnix.cloudMounts;
   rCfg = cfg.remarkable;
+
+  # On-demand (low-resources) hosts keep the watcher and pull timer off at
+  # boot; they attach to the on-demand target instead
+  # (`sidesystem-ctl services start`).
+  onDemand = osConfig.omarchnix.desktop.onDemand.enable or false;
+  onDemandName = osConfig.omarchnix.desktop.onDemand.target or "sidesystem-services.target";
+  serviceTarget = if onDemand then [ onDemandName ] else [ "default.target" ];
+  timerTarget = if onDemand then [ onDemandName ] else [ "timers.target" ];
 
   syncDir = "${cfg.baseDir}/reMarkable";
   # rmapi's token file (XDG location, as rmapi writes it when `~/.rmapi` does
@@ -137,24 +146,28 @@ in
           After = [ "remarkable-pull.service" ];
           ConditionPathExists = tokenFile;
           StartLimitIntervalSec = 0;
-        };
+        }
+        // lib.optionalAttrs onDemand { PartOf = [ onDemandName ]; };
         Service = {
           ExecStart = "${remarkableSync}/bin/remarkable-sync watch";
           Restart = "always";
           RestartSec = 10;
         };
-        Install.WantedBy = [ "default.target" ];
+        Install.WantedBy = serviceTarget;
       };
     };
 
     systemd.user.timers.remarkable-pull = {
-      Unit.Description = "Periodic reMarkable cloud pull";
+      Unit = {
+        Description = "Periodic reMarkable cloud pull";
+      }
+      // lib.optionalAttrs onDemand { PartOf = [ onDemandName ]; };
       Timer = {
         OnStartupSec = "1min";
         OnUnitActiveSec = rCfg.pullInterval;
         AccuracySec = "30s";
       };
-      Install.WantedBy = [ "timers.target" ];
+      Install.WantedBy = timerTarget;
     };
   };
 }

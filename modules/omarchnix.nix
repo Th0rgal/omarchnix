@@ -104,6 +104,23 @@ in
       desktop = {
         enable = lib.mkEnableOption "omarchnix Hyprland Wayland desktop stack";
 
+        onDemand = {
+          enable = lib.mkEnableOption ''
+            on-demand (low-resources) session mode: Home Manager user services
+            that normally attach to `default.target`/`timers.target` at boot
+            (cloud mounts, reMarkable sync, …) instead attach to
+            `onDemand.target` and only run once that target is started
+            (e.g. by `sidesystem-ctl services start` on the Razr). The full
+            desktop stack is still installed; only its boot footprint shrinks.
+          '';
+
+          target = lib.mkOption {
+            type = lib.types.str;
+            default = "sidesystem-services.target";
+            description = "User-manager target that on-demand user units attach to when `onDemand.enable` is set.";
+          };
+        };
+
         user = lib.mkOption {
           type = lib.types.nullOr lib.types.str;
           default = null;

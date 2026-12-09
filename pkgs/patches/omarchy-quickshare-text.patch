@@ -1,0 +1,237 @@
+--- a/src/service.rs
++++ b/src/service.rs
+@@ -84,6 +84,7 @@
+     pin_code: Option<String>,
+     device_name: String,
+     files: Vec<String>,
++    clipboard_text: bool,
+     total_bytes: u64,
+     transferred_bytes: u64,
+     transport: Option<String>,
+@@ -592,7 +593,7 @@
+     ensure_send_capacity(&state)?;
+     state.transfers.push(Transfer {
+         id: id.clone(), direction: "outbound", state: "connecting", pin_code: None,
+-        device_name, files: files.iter().map(|file| file.name().to_owned()).collect(), total_bytes, transferred_bytes: 0,
++        clipboard_text: false, device_name, files: files.iter().map(|file| file.name().to_owned()).collect(), total_bytes, transferred_bytes: 0,
+         transport: None, error: None, cancellation: Some(cancellation.clone()),
+     });
+     drop(state);
+@@ -682,6 +683,7 @@
+                 state: "connecting",
+                 pin_code: None,
+                 device_name: "Dispositivo cercano".into(),
++                clipboard_text: false,
+                 files: Vec::new(),
+                 total_bytes: 0,
+                 transferred_bytes: 0,
+@@ -711,6 +713,7 @@
+         if let Some(files) = meta.files {
+             transfer.files = files;
+         }
++        transfer.clipboard_text = meta.text_type.is_some();
+         transfer.total_bytes = meta.total_bytes;
+         transfer.transferred_bytes = meta.ack_bytes;
+     }
+@@ -785,6 +788,11 @@
+         transfer.device_name,
+         language.state(transfer.state)
+     );
++    if transfer.clipboard_text && pending {
++        body.push_str(language.text("\nAccept to copy text to your clipboard.", "\nAcepta para copiar el texto al portapapeles."));
++    } else if transfer.clipboard_text && transfer.state == "completed" {
++        body.push_str(language.text("\nText copied to clipboard.", "\nTexto copiado al portapapeles."));
++    }
+     if let Some(pin) = &transfer.pin_code {
+         body.push_str(&format!("\n{}: {pin}", language.text("Code", "Código")));
+     }
+--- a/vendor/rquickshare/core_lib/src/session.rs
++++ b/vendor/rquickshare/core_lib/src/session.rs
+@@ -46,6 +46,21 @@
+ use tokio_util::sync::CancellationToken;
+ const CHUNK: usize = 64 * 1024;
+ const CONTROL_LIMIT: usize = 1024 * 1024;
++async fn copy_clipboard_text(text: &str) -> Result<()> {
++    use std::process::Stdio;
++    use tokio::io::AsyncWriteExt;
++    let mut child = tokio::process::Command::new("wl-copy")
++        .args(["--type", "text/plain;charset=utf-8"])
++        .stdin(Stdio::piped())
++        .kill_on_drop(true)
++        .spawn()?;
++    let mut input = child.stdin.take().expect("piped clipboard input");
++    input.write_all(text.as_bytes()).await?;
++    drop(input);
++    ensure!(child.wait().await?.success(), "Wayland clipboard write failed");
++    Ok(())
++}
++
+ #[derive(Clone, Copy, Debug, PartialEq)]
+ enum Phase {
+     Connection,
+@@ -124,6 +139,7 @@
+     receiver: broadcast::Receiver<ChannelMessage>,
+     metadata: TransferMetadata,
+     files: BTreeMap<i64, SendingFile>,
++    incoming_text: Option<(i64, i64)>, // (payload ID, size) from the consent prompt
+     incoming_metadata: Vec<q::FileMetadata>,
+     incoming: Option<IncomingFiles>,
+     bytes: HashMap<i64, BytesPayload>,
+@@ -303,6 +319,7 @@
+             receiver,
+             metadata,
+             files,
++            incoming_text: None,
+             incoming_metadata: vec![],
+             incoming: None,
+             bytes: HashMap::new(),
+@@ -1257,6 +1274,14 @@
+         );
+         match header.r#type() {
+             PayloadType::Bytes => {
++                let is_text = self.incoming_text.is_some_and(|(id, _)| id == header.id());
++                if is_text {
++                    ensure!(
++                        self.locally_verified && self.phase == Phase::Transfer
++                            && self.incoming_text == Some((header.id(), header.total_size())),
++                        "clipboard payload outside accepted offer"
++                    );
++                }
+                 ensure!(
+                     header.total_size() <= CONTROL_LIMIT as i64,
+                     "control payload exceeds limit"
+@@ -1289,6 +1314,10 @@
+                     "control payload exceeds declared size"
+                 );
+                 buffer.bytes.extend_from_slice(chunk.body());
++                if is_text && !chunk.body().is_empty() {
++                    self.last_bytes = Instant::now();
++                    self.metadata.ack_bytes += chunk.body().len() as u64;
++                }
+                 if chunk.flags() & 1 != 0 {
+                     let buffer = self
+                         .bytes
+@@ -1298,6 +1327,14 @@
+                         buffer.bytes.len() == buffer.size as usize,
+                         "incomplete control payload"
+                     );
++                    if is_text {
++                        let text = std::str::from_utf8(&buffer.bytes)?;
++                        self.checkpoint()?;
++                        tokio::time::timeout(Duration::from_secs(5), copy_clipboard_text(text))
++                            .await.map_err(|_| anyhow!("clipboard write timed out"))??;
++                        self.ack(header.clone(), header.total_size()).await?;
++                        return self.close_received_transfer().await;
++                    }
+                     self.receive_share(q::Frame::decode(buffer.bytes.as_slice())?)
+                         .await?;
+                     self.ack(header.clone(), header.total_size()).await?;
+@@ -1332,28 +1369,32 @@
+                     self.metadata.files = Some(incoming.publish()?);
+                     self.metadata.destination =
+                         Some(incoming.destination().to_string_lossy().into_owned());
+-                    self.phase = Phase::Closing;
+-                    self.close_deadline = Some(Instant::now() + Duration::from_secs(5));
++
+                 }
+                 if chunk.flags() & 1 != 0 {
+                     self.ack(header.clone(), header.total_size()).await?;
+                 }
+                 if complete {
+-                    self.encrypted(offline(n::V1Frame {
+-                        r#type: Some(FrameType::Disconnection.into()),
+-                        disconnection: Some(n::DisconnectionFrame {
+-                            request_safe_to_disconnect: Some(self.remote_disconnect_version >= 1),
+-                            ack_safe_to_disconnect: Some(false),
+-                        }),
+-                        ..Default::default()
+-                    }))
+-                    .await?;
++                    self.close_received_transfer().await?;
+                 }
+             }
+             _ => bail!("unsupported payload type"),
+         }
+         Ok(())
+     }
++    async fn close_received_transfer(&mut self) -> Result<()> {
++        self.phase = Phase::Closing;
++        self.close_deadline = Some(Instant::now() + Duration::from_secs(5));
++        self.encrypted(offline(n::V1Frame {
++            r#type: Some(FrameType::Disconnection.into()),
++            disconnection: Some(n::DisconnectionFrame {
++                request_safe_to_disconnect: Some(self.remote_disconnect_version >= 1),
++                ack_safe_to_disconnect: Some(false),
++            }),
++            ..Default::default()
++        }))
++        .await
++    }
+     fn progress(&mut self) {
+         if self.last_progress.elapsed() >= Duration::from_millis(100) {
+             self.last_progress = Instant::now();
+@@ -1578,13 +1619,18 @@
+         Ok(())
+     }
+     async fn receive_introduction(&mut self, intro: q::IntroductionFrame) -> Result<()> {
+-        if !intro.text_metadata.is_empty()
++        let text = match intro.text_metadata.as_slice() {
++            [text] if intro.file_metadata.is_empty() => text.payload_id.zip(text.size)
++                .filter(|(id, size)| (1..=CONTROL_LIMIT as i64).contains(size) && !self.bytes.contains_key(id)),
++            _ => None,
++        };
++        if (!intro.text_metadata.is_empty() && text.is_none())
+             || !intro.wifi_credentials_metadata.is_empty()
+             || !intro.app_metadata.is_empty()
+             || !intro.stream_metadata.is_empty()
+             || intro.continuation()
+             || intro.expect_more()
+-            || intro.file_metadata.is_empty()
++            || (intro.file_metadata.is_empty() && text.is_none())
+         {
+             self.share_response(q::connection_response_frame::Status::UnsupportedAttachmentType)
+                 .await?;
+@@ -1596,15 +1642,21 @@
+         // no storage, consent or authorized payload IDs here.
+         // prost rejects invalid UTF-8 strings before this point; storage rejects
+         // separators, controls, traversal, duplicate IDs and invalid sizes.
+-        self.metadata.total_bytes = IncomingFiles::validate(&intro.file_metadata)?;
+-        self.metadata.files = Some(
+-            intro
+-                .file_metadata
+-                .iter()
+-                .map(|f| f.name().to_owned())
+-                .collect(),
+-        );
+-        self.incoming_metadata = intro.file_metadata;
++        if let Some((id, size)) = text {
++            self.incoming_text = Some((id, size));
++            self.metadata.text_type = Some(crate::hdl::TextPayloadType::Text);
++            self.metadata.total_bytes = size as u64;
++        } else {
++            self.metadata.total_bytes = IncomingFiles::validate(&intro.file_metadata)?;
++            self.metadata.files = Some(
++                intro
++                    .file_metadata
++                    .iter()
++                    .map(|f| f.name().to_owned())
++                    .collect(),
++            );
++            self.incoming_metadata = intro.file_metadata;
++        }
+         self.enter(Phase::Consent);
+         self.transition(State::WaitingForUserConsent);
+         Ok(())
+@@ -1633,8 +1685,10 @@
+             return Ok(());
+         }
+         // Resolve preferences at consent, not while an unseen socket connects.
+-        let download = self.download.read().clone();
+-        self.incoming = Some(IncomingFiles::create(&download, &self.incoming_metadata)?);
++        if self.incoming_text.is_none() {
++            let download = self.download.read().clone();
++            self.incoming = Some(IncomingFiles::create(&download, &self.incoming_metadata)?);
++        }
+         if self.transport == "bluetooth" && self.lan {
+             match self.offer_lan().await {
+                 Ok(true) => {

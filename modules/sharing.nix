@@ -89,6 +89,18 @@ in
 
   config = lib.mkIf cfg.enable (
     lib.mkMerge [
+      (lib.mkIf config.services.avahi.enable {
+        systemd.services.avahi-daemon.serviceConfig = {
+          ReadWritePaths = [ "/run/avahi-daemon" ];
+          # Avahi checks for a stale PID before dropping root. The restricted
+          # root process cannot unlink it in the avahi-owned directory. Run
+          # the same check as the owner first; it returns 1 when no daemon runs.
+          ExecStartPre = [
+            "-${pkgs.util-linux}/bin/setpriv --reuid=avahi --regid=avahi --clear-groups ${config.services.avahi.package}/sbin/avahi-daemon --check"
+          ];
+        };
+      })
+
       (lib.mkIf (sCfg.airdrop.enable && omdropPkg != null) {
         # Installing `core` and `awdl` into `systemPackages` links both Polkit
         # action policies (`org.omarchy.omdrop.radio.policy` & `org.omarchy.omdrop.policy`)

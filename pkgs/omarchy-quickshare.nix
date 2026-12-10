@@ -15,6 +15,7 @@ let
       pkgs.iw
       pkgs.jq
       pkgs.networkmanager
+      pkgs.wl-clipboard
       pkgs.xdg-utils
     ]
     ++ lib.optional (omarchyShell != null) omarchyShell
@@ -44,7 +45,12 @@ let
     #    `RegisterApplication` does not stall in BLE-dense environments).
     # 2. Open received file directly via `xdg-open` when clicking a completed
     #    Quick Share notification (and summon `omarchnix.sharing` for pending ones).
-    patches = [ ./patches/omarchy-quickshare-fixes.patch ];
+    # 3. Accept single plain-text Quick Share offers and copy them to the Wayland
+    #    clipboard via `wl-copy` (hence `wl-clipboard` on the runtime PATH).
+    patches = [
+      ./patches/omarchy-quickshare-fixes.patch
+      ./patches/omarchy-quickshare-text.patch
+    ];
 
     postInstall = ''
       wrapProgram "$out/bin/omarchy-quickshare" \

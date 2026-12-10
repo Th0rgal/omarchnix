@@ -10,19 +10,20 @@
 }:
 let
   inherit (stdenv.hostPlatform) system;
-  # Per system: the Mac (aarch64) runs 2.5.1 for the Google AI Ultra plan sign-in. The x86 test
-  # guest keeps 2.2.7 until its 2.5.1 node_modules hash is computed on an x86 builder (CI only
-  # evaluates x86 hosts, so a placeholder hash would break its next build unnoticed).
+  # Per system: both the Mac (aarch64) and the x86 test guest run 2.5.1 for the Google AI Ultra
+  # plan sign-in (`opencode auth import/export --standalone`).
+  opencodeVersion = "2.5.1";
+  opencodeSrcHash = "sha256-X+eH+8sXI22E69d5zDWLtISmPag/T/32Q8qt7euEM2c=";
   pins = {
     aarch64-linux = {
-      version = "2.5.1";
-      src = "sha256-X+eH+8sXI22E69d5zDWLtISmPag/T/32Q8qt7euEM2c=";
+      version = opencodeVersion;
+      src = opencodeSrcHash;
       nodeModules = "sha256-kMJT+JS4PHtnV42JpjNrNETRMwcJhG7f2U4n7jb0Nyc=";
     };
     x86_64-linux = {
-      version = "2.2.7";
-      src = "sha256-JPCR867ZoMbYNrCvAa3OnilsxVcktD3mHCGpR6o/nlw=";
-      nodeModules = "sha256-N/VSSutmwwP1S7P0miONCyIXGKBpv9lrIIW9u+4dqnk=";
+      version = opencodeVersion;
+      src = opencodeSrcHash;
+      nodeModules = "sha256-DnYqeOBQPbAoC2X6xAHTzvKLSrX3ns3y6Asi9fpJAu8=";
     };
   };
 in

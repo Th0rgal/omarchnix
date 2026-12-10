@@ -11,18 +11,18 @@
 let
   inherit (stdenv.hostPlatform) system;
   nodeModulesHashes = {
-    aarch64-linux = "sha256-L0rDvr0j/+R8bSErWXO1xTPac5rVamUny4clIThzSUk=";
-    x86_64-linux = "sha256-N/VSSutmwwP1S7P0miONCyIXGKBpv9lrIIW9u+4dqnk=";
+    aarch64-linux = "sha256-kMJT+JS4PHtnV42JpjNrNETRMwcJhG7f2U4n7jb0Nyc=";
+    x86_64-linux = lib.fakeHash;
   };
 in
 if builtins.hasAttr system nodeModulesHashes then
   let
-    opencodeVersion = "2.2.7";
+    opencodeVersion = "2.5.1";
     opencodeSrc = fetchFromGitHub {
       owner = "anomalyco";
       repo = "opencode";
       tag = "v${opencodeVersion}";
-      hash = "sha256-JPCR867ZoMbYNrCvAa3OnilsxVcktD3mHCGpR6o/nlw=";
+      hash = "sha256-X+eH+8sXI22E69d5zDWLtISmPag/T/32Q8qt7euEM2c=";
     };
     opencodeNodeModules = callPackage "${opencodeSrc}/nix/node_modules.nix" {
       rev = "v${opencodeVersion}";

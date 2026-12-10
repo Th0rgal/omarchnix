@@ -795,7 +795,30 @@ in
         lib.optional (pkgs ? libvaV4l2RequestAvd) pkgs.libvaV4l2RequestAvd
         ++ lib.optional (pkgs ? aurora-rusticl) pkgs.aurora-rusticl;
 
-      services.pipewire.package = lib.mkIf (pkgs ? aurora-pipewire) (lib.mkDefault pkgs.aurora-pipewire);
+      # Backport upstream PipeWire patches 1010, 1013, 1014 from nixos-aurora
+      # (`28d3fc413b`) onto `aurora-pipewire` when pinned `nixos-aurora` lacks them:
+      # - 1010: clear `state->prepared` when `snd_pcm_start` fails (e.g., `-EPERM`
+      #   on speaker protection withdrawal) so later starts re-prepare instead of
+      #   failing forever with `-EPIPE` (`Broken pipe`) until PipeWire restarts.
+      # - 1013-1014: prevent mid-cycle driver pending stalls when clients go idle
+      #   or reactivate (which caused heartbeat gaps -> `-EPERM` -> `-EPIPE`).
+      services.pipewire.package = lib.mkIf (pkgs ? aurora-pipewire) (
+        let
+          extraPipewirePatches = [
+            ../pkgs/patches/pipewire/1010-alsa-prepare-a-stream-again-after-its-start-failed.patch
+            ../pkgs/patches/pipewire/1013-impl-node-don-t-update-the-driver-pending-state.patch
+            ../pkgs/patches/pipewire/1014-impl-node-remove-pending-from-peers-of-inactive-node.patch
+          ];
+          hasPatch =
+            patches: patchPath:
+            lib.any (p: lib.hasSuffix (baseNameOf (toString patchPath)) (toString p)) patches;
+          patchedAuroraPipewire = pkgs.aurora-pipewire.overrideAttrs (old: {
+            patches =
+              (old.patches or [ ]) ++ lib.filter (p: !(hasPatch (old.patches or [ ]) p)) extraPipewirePatches;
+          });
+        in
+        lib.mkDefault patchedAuroraPipewire
+      );
 
       services.fprintd.enable = true;
 

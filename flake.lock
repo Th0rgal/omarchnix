@@ -111,6 +111,29 @@
         "type": "github"
       }
     },
+    "lean-ui": {
+      "inputs": {
+        "nixpkgs": [
+          "scribe",
+          "nixpkgs"
+        ],
+        "nixpkgs-wpe": "nixpkgs-wpe_2"
+      },
+      "locked": {
+        "lastModified": 1796827627,
+        "narHash": "sha256-OM+D9139fOisP/gphALBMq9tAbwJgymebgwFjZEAvko=",
+        "owner": "Th0rgal",
+        "repo": "lean-ui",
+        "rev": "91f00f9bb8ff4e1cae51edb3e0dd6d1c8b4229ef",
+        "type": "github"
+      },
+      "original": {
+        "owner": "Th0rgal",
+        "repo": "lean-ui",
+        "rev": "91f00f9bb8ff4e1cae51edb3e0dd6d1c8b4229ef",
+        "type": "github"
+      }
+    },
     "nixos-aurora": {
       "inputs": {
         "apple-silicon": "apple-silicon",
@@ -166,6 +189,22 @@
       }
     },
     "nixpkgs-wpe": {
+      "locked": {
+        "lastModified": 1793540411,
+        "narHash": "sha256-fiPJ88izTVucjeo2EQ3jk4aWmLg03I1D4vxnX2QjEgE=",
+        "owner": "NixOS",
+        "repo": "nixpkgs",
+        "rev": "0bb2eedc20e4739f29e8045034f2828ad7054f8f",
+        "type": "github"
+      },
+      "original": {
+        "owner": "NixOS",
+        "repo": "nixpkgs",
+        "rev": "0bb2eedc20e4739f29e8045034f2828ad7054f8f",
+        "type": "github"
+      }
+    },
+    "nixpkgs-wpe_2": {
       "locked": {
         "lastModified": 1793540411,
         "narHash": "sha256-fiPJ88izTVucjeo2EQ3jk4aWmLg03I1D4vxnX2QjEgE=",
@@ -380,16 +419,17 @@
     },
     "scribe": {
       "inputs": {
+        "lean-ui": "lean-ui",
         "nixpkgs": [
           "nixpkgs"
         ]
       },
       "locked": {
-        "lastModified": 1795948494,
-        "narHash": "sha256-JGs1yZdHIOFuopO0cLhV614YBqOlTLNhp7MM+6UbRJo=",
+        "lastModified": 1796904799,
+        "narHash": "sha256-t4YEUoWJlS9QaXdx5iXcHGXtsFZWBf63JnJgcGW4oMM=",
         "owner": "Th0rgal",
         "repo": "scribe",
-        "rev": "1410861034ab5b6a3c60967158a1071130f1ca3a",
+        "rev": "6d1bbe6f989d2f9b3f1abdd632c5ba4f71587cd9",
         "type": "github"
       },
       "original": {

@@ -154,6 +154,27 @@ in
   };
   turbo-lean-guard-shims = final.callPackage ../pkgs/turbo-lean-guard-shims.nix { };
   opencode-v2 = final.callPackage ../pkgs/opencode-v2.nix { };
+  # Pi 1.9.0 adds the Google AI Ultra plan sign-in (`google-ai-ultra/*`, earendil-works/pi#12614).
+  pi-coding-agent = prev.pi-coding-agent.overrideAttrs (
+    finalAttrs: _: {
+      version = "1.9.0";
+      src = final.fetchFromGitHub {
+        owner = "earendil-works";
+        repo = "pi";
+        tag = "v${finalAttrs.version}";
+        hash = "sha256-TXIHwgGwwzD1bA2OSquy9t3pR2bqOX5+lBshIEy+HQw=";
+      };
+      modelData = final.fetchurl {
+        url = "https://registry.npmjs.org/@earendil-works/pi-ai/-/pi-ai-${finalAttrs.version}.tgz";
+        hash = "sha256-3JxL64Utm5fMmaU8mVDW99NT4wyyvFXehpAYCvZrC1w=";
+      };
+      npmDeps = final.fetchNpmDeps {
+        name = "pi-coding-agent-${finalAttrs.version}-npm-deps";
+        inherit (finalAttrs) src;
+        hash = "sha256-O2hN8C6Db/EQZAv2pvgjjsdFQFpcgbSy0CSlDWkkagw=";
+      };
+    }
+  );
   signal-desktop-frameless = final.callPackage ../pkgs/signal-desktop-frameless.nix { };
   turbo-lean = final.callPackage ../pkgs/turbo-lean.nix {
     turboLeanSrc = inputs.turbo-lean;

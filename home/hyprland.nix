@@ -498,6 +498,17 @@ let
       local ok_boot, err_boot = pcall(dofile, omarchy_path .. "/default/hypr/bootstrap.lua")
       if ok_boot then
         pcall(require, "default.hypr.helpers")
+        if o and o.floating_apps and o.floating_apps.class then
+          for _, pat in ipairs({
+            "^([bB]itwarden|1[pP]assword|com\\.onepassword\\.OnePassword)$",
+            "^.*(nngceckbapebfimnlniiiahkandclblb|aeblfdkhhhdcdjpifhhbdiojplfjncoa).*$",
+            "^chrome-acmacodkjbdgmoleebolmdjonilkdbch-.*$",
+            "^com\\.thisisgm\\.flea\\.picker$",
+            "^hyprland-share-picker$",
+          }) do
+            table.insert(o.floating_apps.class, pat)
+          end
+        end
         pcall(require, "default.hypr.wide-gamut")
         ${monitorBitdepthLua}
         pcall(require, "default.hypr.monitor-workspaces")
@@ -1548,6 +1559,32 @@ in
           center = true;
           stay_focused = true;
           size = "620 440";
+        }
+        {
+          name = "password-manager-vault";
+          match = {
+            class = "^([bB]itwarden|1[pP]assword|com\\.onepassword\\.OnePassword)$";
+          };
+          float = true;
+          center = true;
+          size = "875 600";
+          no_screen_share = true;
+        }
+        {
+          # Chromium / Helium / Brave extension popouts (`chrome.windows.create({ type = "popup" })`)
+          # open with Wayland app_id `chrome-<32-char-extension-id>-<profile>`. Keep their native
+          # client-requested dimensions (e.g. Bitwarden 380/480/600 width x 570/600/630 height):
+          # Bitwarden's Angular startup calls `chrome.windows.update(id, { width })`, which stalls
+          # Chromium Ozone/Wayland Viz surface sync and leaves an unpainted alpha-0 region blurred
+          # if Hyprland tiles the popout instead of floating it.
+          name = "password-manager-extension-popup";
+          match = {
+            class = "^.*(nngceckbapebfimnlniiiahkandclblb|aeblfdkhhhdcdjpifhhbdiojplfjncoa).*$";
+          };
+          float = true;
+          center = true;
+          no_blur = true;
+          no_screen_share = true;
         }
         {
           name = "browser-sharing-indicator";

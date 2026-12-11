@@ -43,6 +43,28 @@ in
       example = [ "--max-requests" "0" ];
       description = "Extra arguments appended to `linfer-serve`.";
     };
+
+    supplementaryGroups = lib.mkOption {
+      type = lib.types.listOf lib.types.str;
+      default = [ ];
+      example = [
+        "render"
+        "video"
+      ];
+      description = "Supplementary groups for the service (for example `render` and `video` for device access).";
+    };
+
+    readOnlyPaths = lib.mkOption {
+      type = lib.types.listOf lib.types.str;
+      default = [ ];
+      description = "Extra paths mounted read-only into the service (`ProtectSystem = strict` hides the rest).";
+    };
+
+    readWritePaths = lib.mkOption {
+      type = lib.types.listOf lib.types.str;
+      default = [ ];
+      description = "Extra paths the service may write (`ProtectSystem = strict` otherwise denies writes outside state/cache).";
+    };
   };
 
   config = lib.mkIf cfg.enable {
@@ -53,7 +75,7 @@ in
       serviceConfig = {
         ExecStart = lib.escapeShellArgs (
           [
-            "${cfg.package}/bin/linfer-serve"
+            (lib.getExe cfg.package)
             "--host"
             cfg.host
             "--port"
@@ -66,11 +88,24 @@ in
           ++ cfg.extraArgs
         );
         Restart = "on-failure";
+        RestartSec = "2s";
         DynamicUser = true;
+        StateDirectory = "lean-infer";
+        CacheDirectory = "lean-infer";
+        LimitMEMLOCK = "infinity";
         PrivateTmp = true;
         NoNewPrivileges = true;
         ProtectSystem = "strict";
         ProtectHome = true;
+      }
+      // lib.optionalAttrs (cfg.supplementaryGroups != [ ]) {
+        SupplementaryGroups = cfg.supplementaryGroups;
+      }
+      // lib.optionalAttrs (cfg.readOnlyPaths != [ ]) {
+        ReadOnlyPaths = cfg.readOnlyPaths;
+      }
+      // lib.optionalAttrs (cfg.readWritePaths != [ ]) {
+        ReadWritePaths = cfg.readWritePaths;
       };
     };
   };

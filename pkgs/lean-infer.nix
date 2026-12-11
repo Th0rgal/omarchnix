@@ -4,7 +4,6 @@
   fetchurl,
   fetchFromGitHub,
   autoPatchelfHook,
-  binutils,
   clang,
   gnutar,
   lld,
@@ -69,14 +68,11 @@ let
     buildInputs = [ stdenv.cc.cc.lib ];
     dontConfigure = true;
     dontBuild = true;
-    unpackPhase = ''
-      runHook preUnpack
-      mkdir -p "$out"
-      tar --zstd -xf "$src" --strip-components=1 -C "$out"
-      runHook postUnpack
-    '';
+    dontUnpack = true;
     installPhase = ''
       runHook preInstall
+      mkdir -p "$out"
+      tar --zstd -xf "$src" --strip-components=1 -C "$out"
       test -x "$out/bin/lean"
       test -x "$out/bin/lake"
       runHook postInstall
@@ -97,9 +93,9 @@ stdenv.mkDerivation {
 
   nativeBuildInputs = [
     leanToolchain
+    stdenv.cc
     clang
     lld
-    binutils
     python3
     zstd
     autoPatchelfHook
@@ -114,10 +110,11 @@ stdenv.mkDerivation {
 
     export HOME="$TMPDIR/home"
     mkdir -p "$HOME"
-    export PATH="${clang}/bin:${lld}/bin:${binutils}/bin:${leanToolchain}/bin:$PATH"
+    # stdenv.cc's bin/cc must win: lakefile.lean's linfer_host_shim_o target invokes "cc".
+    export PATH="${stdenv.cc}/bin:${clang}/bin:${lld}/bin:${leanToolchain}/bin:$PATH"
     export LEAN_BIN_DIR="${leanToolchain}/bin"
-    export CC="${clang}/bin/clang"
-    export LEAN_CC="${clang}/bin/clang"
+    export CC="${stdenv.cc}/bin/cc"
+    export LEAN_CC="${stdenv.cc}/bin/cc"
 
     rm -rf vendor
     mkdir -p vendor
@@ -132,28 +129,27 @@ stdenv.mkDerivation {
 
     root = pathlib.Path(".")
 
-    lf = root / "lakefile.lean"
-    text = lf.read_text()
-    text = re.sub(
+    def rewrite_require(path, pattern, replacement):
+        text = path.read_text()
+        text, count = re.subn(pattern, replacement, text, count=1, flags=re.DOTALL)
+        assert count == 1, f"expected exactly one match of {pattern!r} in {path}, got {count}"
+        path.write_text(text)
+
+    rewrite_require(
+        root / "lakefile.lean",
         r'require\s+«lean-sys»\s+from\s+git\s+"[^"]+"\s*@\s*"[^"]+"',
         'require «lean-sys» from "vendor/lean-sys"',
-        text,
     )
-    text = re.sub(
+    rewrite_require(
+        root / "lakefile.lean",
         r'require\s+«lean-native»\s+from\s+git\s+"[^"]+"\s*@\s*"[^"]+"',
         'require «lean-native» from "vendor/lean-native"',
-        text,
     )
-    lf.write_text(text)
-
-    native_lf = root / "vendor/lean-native/lakefile.lean"
-    native_text = native_lf.read_text()
-    native_text = re.sub(
+    rewrite_require(
+        root / "vendor/lean-native/lakefile.lean",
         r'require\s+«lean-sys»\s+from\s+git\s+"[^"]+"\s*@\s*"[^"]+"',
         'require «lean-sys» from "../lean-sys"',
-        native_text,
     )
-    native_lf.write_text(native_text)
 
     def path_entry(entry, directory):
         return {
@@ -191,6 +187,21 @@ stdenv.mkDerivation {
             native_pkgs.append(entry)
     native["packages"] = native_pkgs
     native_manifest.write_text(json.dumps(native, indent=1) + "\n")
+
+    for manifest_path in (
+        root / "lake-manifest.json",
+        root / "vendor/lean-native/lake-manifest.json",
+        root / "vendor/lean-sys/lake-manifest.json",
+    ):
+        if not manifest_path.is_file():
+            continue
+        manifest = json.loads(manifest_path.read_text())
+        git_left = [
+            entry.get("name")
+            for entry in manifest.get("packages", [])
+            if entry.get("type") == "git"
+        ]
+        assert git_left == [], f"{manifest_path} still has git packages: {git_left}"
     PY
 
     lake build LeanInfer LeanInferCpu LeanInferPacker LeanInferHost \

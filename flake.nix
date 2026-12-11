@@ -155,7 +155,7 @@
         omarchnix = omarchnixModule;
         default = self.nixosModules.omarchnix;
         # Opt-in. Not imported by nixosModules.omarchnix, so existing hosts stay unchanged.
-        lean-infer = import ./modules/lean-infer.nix;
+        lean-infer = ./modules/lean-infer.nix;
       };
 
       homeManagerModules = {

@@ -154,6 +154,8 @@
         leanciBuilder = ./modules/leanci-builder.nix;
         omarchnix = omarchnixModule;
         default = self.nixosModules.omarchnix;
+        # Opt-in. Not imported by nixosModules.omarchnix, so existing hosts stay unchanged.
+        lean-infer = import ./modules/lean-infer.nix;
       };
 
       homeManagerModules = {
@@ -242,6 +244,7 @@
           inherit (pkgs) orb-agent-sync;
           inherit (pkgs) flea;
           inherit (pkgs) turbo-lean;
+          inherit (pkgs) lean-infer;
           inherit (pkgs) orb-desktop;
           inherit (pkgs) orb-dev;
           inherit (pkgs) scribe-desktop;

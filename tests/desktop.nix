@@ -109,6 +109,16 @@ assert
     panel = builtins.head m2airConfig.home-manager.users.thomas.wayland.windowManager.hyprland.settings.monitor;
   in
   panel.output == "eDP-1" && panel.mode == "preferred" && panel.scale == "1.6";
+assert builtins.any (
+  r:
+  (r.name or "") == "password-manager-extension-popup"
+  && (r.float or false) == true
+  && (r.center or false) == true
+  && (r.no_blur or false) == true
+  && (r.no_screen_share or false) == true
+  && !(r ? size)
+  && lib.hasInfix "nngceckbapebfimnlniiiahkandclblb" (r.match.class or "")
+) m2airConfig.home-manager.users.thomas.wayland.windowManager.hyprland.settings.window_rule;
 
 pkgs.testers.runNixOSTest {
   name = "asahi-nixos-desktop";

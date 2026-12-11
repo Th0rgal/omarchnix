@@ -30,6 +30,28 @@ let
       ];
     }
   );
+  platformAudioJson = pkgs.writeText "m2air-platform-audio.json" (
+    builtins.toJSON {
+      hidden = [
+        "alsa_output\\.platform-sound\\.RawSpeakers"
+        "alsa_input\\.platform-sound\\.RawMics"
+        "sgv2\\.speaker\\..+"
+        "sgv2\\.sense\\..+"
+        "sgv2\\.hold\\..+"
+        "sgv2\\.protect\\..+\\.out"
+        "sgv2\\.voicing\\..+\\.out"
+        "sgv2\\.mic\\..+\\.in"
+        "effect_input\\..+"
+        "effect_output\\..+-convolver"
+      ];
+      replaced = [
+        {
+          node = "sgv2\\.mic\\.raw\\..+";
+          by = "sgv2\\.mic\\..+";
+        }
+      ];
+    }
+  );
 in
 {
   imports = [
@@ -190,14 +212,19 @@ in
 
         services.pipewire.wireplumber.configPackages = [
           (pkgs.writeTextDir "share/wireplumber/scripts/linking/asahi-relink-rawmics.lua" ''
-            -- Ensure the Apple Silicon HPAI beamforming mic filter (`audio_effect.*-mic`,
-            -- `target.object = "alsa_input.platform-sound.RawMics"`) always links to
-            -- `RawMics` after lid close/open (`Internal Mic Jack`) or `s2idle` resume.
-            local cutils = require("common-utils")
+            -- Ensure the Apple Silicon HPAI beamforming mic filter (`sgv2.mic.*.in` on
+            -- speakerguardd-v2 or `audio_effect.*-mic` on legacy asahi-audio) always
+            -- links to its raw HPAI array (`sgv2.mic.raw.*` / `alsa_input.platform-sound.RawMics`)
+            -- after lid close/open (`Internal Mic Jack`) or `s2idle` resume.
             local lutils = require("linking-utils")
             local log = Log.open_topic("s-linking")
 
             local pending_timer = nil
+
+            local function is_raw_mic_name(name)
+              return name == "alsa_input.platform-sound.RawMics"
+                or (name ~= nil and name:find("^sgv2%.mic%.raw%.") ~= nil)
+            end
 
             local function check_and_relink()
               pending_timer = nil
@@ -210,54 +237,59 @@ in
                 return
               end
 
-              local raw_si = nil
-              local filter_si = nil
+              local raw_by_name = {}
+              local filters = {}
 
               for si in om:iterate({ type = "SiLinkable" }) do
                 local p = si.properties
                 local name = p["node.name"]
-                if name == "alsa_input.platform-sound.RawMics" then
-                  raw_si = si
-                elseif p["target.object"] == "alsa_input.platform-sound.RawMics" then
-                  filter_si = si
+                local target = p["target.object"]
+                if is_raw_mic_name(name) then
+                  raw_by_name[name] = si
+                elseif is_raw_mic_name(target) then
+                  table.insert(filters, si)
                 end
               end
 
-              if not raw_si or not filter_si then
-                return
-              end
-
-              local existing_si_link = lutils.lookupLink(filter_si.id, raw_si.id)
-              local pw_linked = false
-              local filter_node_id = tonumber(filter_si.properties["node.id"])
-              local raw_node_id = tonumber(raw_si.properties["node.id"])
               local links_om = source:call("get-object-manager", "link")
-              if links_om and filter_node_id and raw_node_id then
-                for l in links_om:iterate() do
-                  local lp = l.properties
-                  if tonumber(lp["link.output.node"]) == raw_node_id
-                      and tonumber(lp["link.input.node"]) == filter_node_id then
-                    pw_linked = true
-                    break
+              local need_rescan = false
+
+              for _, filter_si in ipairs(filters) do
+                local raw_si = raw_by_name[filter_si.properties["target.object"]]
+                if raw_si then
+                  local existing_si_link = lutils.lookupLink(filter_si.id, raw_si.id)
+                  local pw_linked = false
+                  local filter_node_id = tonumber(filter_si.properties["node.id"])
+                  local raw_node_id = tonumber(raw_si.properties["node.id"])
+                  if links_om and filter_node_id and raw_node_id then
+                    for l in links_om:iterate() do
+                      local lp = l.properties
+                      if tonumber(lp["link.output.node"]) == raw_node_id
+                          and tonumber(lp["link.input.node"]) == filter_node_id then
+                        pw_linked = true
+                        break
+                      end
+                    end
+                  end
+
+                  if not (existing_si_link and pw_linked) then
+                    if existing_si_link then
+                      existing_si_link:remove()
+                    end
+                    log:notice(filter_si, "Apple HPAI mic filter unlinked; pushing select-target + rescan")
+                    local flags = lutils:get_flags(filter_si.id)
+                    flags.peer_id = nil
+                    flags.failed_peer_id = nil
+                    flags.failed_count = 0
+                    source:call("push-event", "select-target", filter_si, nil)
+                    need_rescan = true
                   end
                 end
               end
 
-              if existing_si_link and pw_linked then
-                return
+              if need_rescan then
+                source:call("schedule-rescan", "linking")
               end
-
-              if existing_si_link then
-                existing_si_link:remove()
-              end
-
-              log:notice(filter_si, "RawMics filter unlinked; pushing select-target + rescan")
-              local flags = lutils:get_flags(filter_si.id)
-              flags.peer_id = nil
-              flags.failed_peer_id = nil
-              flags.failed_count = 0
-              source:call("push-event", "select-target", filter_si, nil)
-              source:call("schedule-rescan", "linking")
             end
 
             local function schedule_relink(delay_ms)
@@ -290,8 +322,8 @@ in
                   local p = si and si.properties
                   if p then
                     local name = p["node.name"]
-                    if name == "alsa_input.platform-sound.RawMics"
-                        or p["target.object"] == "alsa_input.platform-sound.RawMics"
+                    if is_raw_mic_name(name)
+                        or is_raw_mic_name(p["target.object"])
                         or (name and name:find("^pw%-cat"))
                         or (name and name:find("^pw%-record")) then
                       schedule_relink(250)
@@ -585,6 +617,7 @@ in
       systemd.tmpfiles.rules = [
         "d /usr/share/omarchy-platform 0755 root root - -"
         "L+ /usr/share/omarchy-platform/display-cutouts.json - - - - ${displayCutoutsJson}"
+        "L+ /usr/share/omarchy-platform/audio.json - - - - ${platformAudioJson}"
         "z /sys/devices/system/cpu/cpufreq/policy0/scaling_max_freq 0664 root wheel - -"
         "z /sys/devices/system/cpu/cpufreq/policy4/scaling_max_freq 0664 root wheel - -"
         "z /sys/devices/system/cpu/cpufreq/boost 0664 root wheel - -"

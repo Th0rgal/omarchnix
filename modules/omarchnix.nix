@@ -897,6 +897,45 @@ in
           partOf = [ "pipewire.service" ];
         };
 
+        # Chromium & Electron run PulseAudio capture/playback in an out-of-process
+        # `--type=utility --utility-sub-type=audio.mojom.AudioService` child whose
+        # `AudioManagerPulse::Init()` creates a single `pa_context` at startup and
+        # never reconnects when `pipewire-pulse` restarts (`rebuild`, crash, or
+        # `omarchy-restart-audio`), leaving microphone enumeration and capture
+        # wedged until `AudioService` exits. Terminating stale `AudioService`
+        # children whenever `pipewire-pulse` starts lets Chromium's
+        # `ServiceProcessHost` respawn a fresh one on demand without disturbing tabs.
+        systemd.user.services.pipewire-pulse =
+          lib.mkIf (config.services.pipewire.enable && config.services.pipewire.pulse.enable)
+            (
+              let
+                resetChromiumAudioServices = pkgs.writeShellScript "omarchnix-reset-chromium-audio-services" ''
+                  for proc in /proc/[0-9]*; do
+                    [ -O "$proc" ] || continue
+                    pid="''${proc#/proc/}"
+                    [ "$pid" != "$$" ] || continue
+                    [ -r "$proc/cmdline" ] || continue
+                    has_utility=0
+                    has_audio=0
+                    while IFS= read -r -d "" arg; do
+                      case "$arg" in
+                        --type=utility) has_utility=1 ;;
+                        --utility-sub-type=audio.mojom.AudioService) has_audio=1 ;;
+                      esac
+                    done < "$proc/cmdline" 2>/dev/null || continue
+                    if [ "$has_utility" = 1 ] && [ "$has_audio" = 1 ]; then
+                      kill -TERM "$pid" 2>/dev/null || true
+                    fi
+                  done
+                '';
+              in
+              {
+                serviceConfig.ExecStartPost = [
+                  "-${resetChromiumAudioServices}"
+                ];
+              }
+            );
+
         # Prevent kernel OOM kills of single runaway child processes (e.g. a multi-GiB
         # `lean`/`rustc` build spawned inside `app-antigravity-*.scope`, a terminal tab in
         # `app-ghostty-surface-transient-*.scope`, or an isolated browser tab renderer)

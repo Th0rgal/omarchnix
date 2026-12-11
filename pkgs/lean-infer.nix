@@ -18,7 +18,7 @@ let
     owner = "Th0rgal";
     repo = "lean-infer";
     rev = "071816016ca7753379d47e01b29df3ea14f8b586";
-    hash = "sha256-HwUMn60Eh8s4tNXwnc5NqTpOYbbbCcI9O+9K33mT6YU=";
+    hash = "sha256-Vz9dk/fVloteonvOhTMGG66udmh/H3cvrgobQl1NCPY=";
   };
 
   # Require revs from lakefile.lean / lake-manifest.json at that commit
@@ -27,14 +27,14 @@ let
     owner = "Th0rgal";
     repo = "lean-sys";
     rev = "077775ba387f1eeb2976cb8763b4633b8d5ce313";
-    hash = "sha256-FmOlgVTkRSyQXFOqa7138FaCZvFvyLaz4tqhNbM54Vk=";
+    hash = "sha256-ZR9yVxTaImW0z7NzlRPrNLlNiOZF77u6q76A7CBka70=";
   };
 
   leanNativeSrc = fetchFromGitHub {
     owner = "Th0rgal";
     repo = "lean-native";
     rev = "6a5159a4c3d9dae8f3fe15fe5afdb06c58863f23";
-    hash = "sha256-BIYjm0aUMexPRzXXiSEoZUjpgWFOZFVxQUc79lL2eyQ=";
+    hash = "sha256-j0j+/X8Du3LZmPdJQxxoTjPFxZWva+zdQ5B2WNHy1Ns=";
   };
 
   # wt/w2-spec/lean-toolchain and lean-infer lean-toolchain: leanprover/lean4:v4.36.0

@@ -41,8 +41,7 @@ assert builtins.elem "pipewire.service"
   m2airConfig.systemd.user.services.xdg-desktop-portal-hyprland.partOf;
 assert m2airConfig.systemd.user.services.xdg-desktop-portal-hyprland.enableDefaultPath == false;
 assert !(m2airConfig.systemd.user.services.xdg-desktop-portal-hyprland.environment ? PATH);
-assert
-  (m2airConfig.systemd.user.services.pipewire-pulse.serviceConfig.ExecStartPost or [ ]) != [ ];
+assert (m2airConfig.systemd.user.services.pipewire-pulse.serviceConfig.ExecStartPost or [ ]) != [ ];
 assert builtins.any (
   r: lib.hasInfix "/usr/share/omarchy-platform/audio.json" r
 ) m2airConfig.systemd.tmpfiles.rules;

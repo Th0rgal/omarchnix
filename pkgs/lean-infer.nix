@@ -11,14 +11,14 @@
   zstd,
 }:
 let
-  version = "0.1.0-ff92fe2";
+  version = "0.1.0-7620411";
 
   # Pinned to Th0rgal/lean-infer origin/main (git ls-remote refs/heads/main).
   src = fetchFromGitHub {
     owner = "Th0rgal";
     repo = "lean-infer";
-    rev = "ff92fe2013d2f04db9dad765fa1326ec6a2a3787";
-    hash = "sha256-ruVijqB/JEeKQl2i/osF6LmrDiRhgAJblqcotPtor4M=";
+    rev = "7620411b7942087bf2487b4cb53bc94f2d6930ee";
+    hash = "sha256-SPuFBttvMSRwRIkZjnputyvx1eKObm4A2j7CmcvcTPU=";
   };
 
   # Require revs from lakefile.lean / lake-manifest.json at that commit

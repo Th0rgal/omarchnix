@@ -153,6 +153,10 @@ in
     omarchySrc = inputs.omarchy;
   };
   turbo-lean-guard-shims = final.callPackage ../pkgs/turbo-lean-guard-shims.nix { };
+  # Wave 6 part 1: opt-in lean-infer toolchain. Not referenced by any host until
+  # services.lean-infer.enable (nixosModules.lean-infer). No pi/opencode NPU
+  # endpoint exists in this repo yet (no bonsai / llama-cpp / :8090 / qwen4 wiring).
+  lean-infer = final.callPackage ../pkgs/lean-infer.nix { };
   opencode-v2 = final.callPackage ../pkgs/opencode-v2.nix { };
   # Pi 1.9.0 adds the Google AI Ultra plan sign-in (`google-ai-ultra/*`, earendil-works/pi#12614).
   pi-coding-agent = prev.pi-coding-agent.overrideAttrs (

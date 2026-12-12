@@ -425,11 +425,11 @@
         ]
       },
       "locked": {
-        "lastModified": 1796933713,
-        "narHash": "sha256-J4AoE6nOM11FEdW9iJQBwf0e5MMpm1iMDbDLGbJE33g=",
+        "lastModified": 1797068275,
+        "narHash": "sha256-o4nVju6bHxf8US2a/ARXte9iCT3XX30HvnV+ODevwmU=",
         "owner": "Th0rgal",
         "repo": "scribe",
-        "rev": "c5463dde9851fac1098227e8d654ffe9acc89dbb",
+        "rev": "ad356510d8914571dc5b7730a82437eccda89f5e",
         "type": "github"
       },
       "original": {

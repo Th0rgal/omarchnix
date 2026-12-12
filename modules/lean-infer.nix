@@ -44,6 +44,15 @@ in
       description = "Extra arguments appended to `linfer-serve`.";
     };
 
+    environment = lib.mkOption {
+      type = lib.types.attrsOf lib.types.str;
+      default = { };
+      example = {
+        ADSP_LIBRARY_PATH = "/vendor/dsp/cdsp";
+      };
+      description = "Environment variables passed to the `lean-infer` systemd service.";
+    };
+
     supplementaryGroups = lib.mkOption {
       type = lib.types.listOf lib.types.str;
       default = [ ];
@@ -72,6 +81,7 @@ in
       description = "lean-infer OpenAI-compatible local inference server";
       wantedBy = [ "multi-user.target" ];
       after = [ "network.target" ];
+      environment = cfg.environment;
       serviceConfig = {
         ExecStart = lib.escapeShellArgs (
           [

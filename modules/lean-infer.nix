@@ -46,7 +46,10 @@ in
     extraArgs = lib.mkOption {
       type = lib.types.listOf lib.types.str;
       default = [ ];
-      example = [ "--max-requests" "0" ];
+      example = [
+        "--max-requests"
+        "0"
+      ];
       description = "Extra arguments appended to `linfer-serve`.";
     };
 
@@ -87,10 +90,12 @@ in
       description = "lean-infer OpenAI-compatible local inference server";
       wantedBy = [ "multi-user.target" ];
       after = [ "network.target" ];
-      environment = lib.optionalAttrs cfg.cdspPassthrough {
-        LINFER_CDSP_BIONIC = "${cfg.package}/libexec/linfer-cdsp-bionic";
-        ADSP_LIBRARY_PATH = "${cfg.package}/lib/linfer;/vendor/dsp/cdsp;/vendor/lib/rfsa/adsp;/vendor/dsp";
-      } // cfg.environment;
+      environment =
+        lib.optionalAttrs cfg.cdspPassthrough {
+          LINFER_CDSP_BIONIC = "${cfg.package}/libexec/linfer-cdsp-bionic";
+          ADSP_LIBRARY_PATH = "${cfg.package}/lib/linfer;/vendor/dsp/cdsp;/vendor/lib/rfsa/adsp;/vendor/dsp";
+        }
+        // cfg.environment;
       serviceConfig = {
         ExecStart = lib.escapeShellArgs (
           [
@@ -119,7 +124,11 @@ in
         ProtectHome = true;
       }
       // lib.optionalAttrs cfg.cdspPassthrough {
-        BindReadOnlyPaths = [ "/system" "/vendor" "/apex" ];
+        BindReadOnlyPaths = [
+          "/system"
+          "/vendor"
+          "/apex"
+        ];
         DevicePolicy = "closed";
         # systemd expands globs on kernel device groups, never on /dev paths.
         # Include common misc-device paths for drivers sharing major 10.

@@ -5,20 +5,21 @@
   fetchFromGitHub,
   autoPatchelfHook,
   clang,
+  llvmPackages,
   gnutar,
   lld,
   python3,
   zstd,
 }:
 let
-  version = "0.1.0-dd550df";
+  version = "0.1.0-cedc2cb";
 
   # Pinned to Th0rgal/lean-infer origin/main (git ls-remote refs/heads/main).
   src = fetchFromGitHub {
     owner = "Th0rgal";
     repo = "lean-infer";
-    rev = "dd550dfd8d4b8283e3c73698938166e3f47cd854";
-    hash = "sha256-S7EZcPmibpoZTJgmr7vS9AhW4vz5ecm3A82hlAEEDKs=";
+    rev = "cedc2cbcf39922c14f78392dd26ee355593f6627";
+    hash = "sha256-yaj7bGViiYiK6RzSUy2pPYGGn4NuMia+JKLBmaZN0vA=";
   };
 
   # Require revs from lakefile.lean / lake-manifest.json at that commit
@@ -115,6 +116,7 @@ stdenv.mkDerivation {
     export LEAN_BIN_DIR="${leanToolchain}/bin"
     export CC="${stdenv.cc}/bin/cc"
     export LEAN_CC="${stdenv.cc}/bin/cc"
+    export LEAN_NUM_THREADS=1
 
     rm -rf vendor
     mkdir -p vendor
@@ -205,7 +207,13 @@ stdenv.mkDerivation {
     PY
 
     lake build LeanInfer LeanInferCpu LeanInferPacker LeanInferHost \
-      linfer linfer-serve linfer-pack linfer-cpu-test linfer-host-test
+      linfer linfer-serve linfer-pack linfer-cpu-test linfer-host-test linfer-hexagon-emit
+
+    CLANG=${llvmPackages.clang-unwrapped}/bin/clang LLD=${llvmPackages.lld}/bin/ld.lld \
+      bash scripts/build-cdsp.sh
+    readelf -h .lake/build/cdsp/liblinfer_cdsp_skel.so | grep -Eq 'Flags: +0x79'
+    readelf -l .lake/build/cdsp/linfer-cdsp-bionic | grep -F '/system/bin/linker64'
+    test "$(readelf -d .lake/build/cdsp/linfer-cdsp-bionic | grep -c NEEDED)" = 2
 
     runHook postBuild
   '';
@@ -217,6 +225,16 @@ stdenv.mkDerivation {
       install -m 0755 ".lake/build/bin/$bin" "$out/bin/$bin"
     done
     runHook postInstall
+  '';
+
+  # Keep the Android interpreter and QuRT layout intact. Neither foreign ELF
+  # belongs in the host strip or autoPatchelf passes.
+  preFixup = ''
+    installCdsp() {
+      install -Dm755 .lake/build/cdsp/linfer-cdsp-bionic "$out/libexec/linfer-cdsp-bionic"
+      install -Dm644 .lake/build/cdsp/liblinfer_cdsp_skel.so "$out/lib/linfer/liblinfer_cdsp_skel.so"
+    }
+    postFixupHooks+=(installCdsp)
   '';
 
   meta = {

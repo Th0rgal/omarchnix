@@ -11,6 +11,12 @@ in
   options.services.lean-infer = {
     enable = lib.mkEnableOption "lean-infer local NPU OpenAI-compatible inference server";
 
+    cdspPassthrough = lib.mkEnableOption ''
+      Android FastRPC via the Bionic helper. The container must already expose
+      /system, /vendor, /apex and the CDSP and DMA heap device nodes. Set
+      supplementaryGroups to the groups owning those nodes on the device
+    '';
+
     package = lib.mkPackageOption pkgs "lean-infer" { };
 
     host = lib.mkOption {
@@ -81,7 +87,10 @@ in
       description = "lean-infer OpenAI-compatible local inference server";
       wantedBy = [ "multi-user.target" ];
       after = [ "network.target" ];
-      environment = cfg.environment;
+      environment = lib.optionalAttrs cfg.cdspPassthrough {
+        LINFER_CDSP_BIONIC = "${cfg.package}/libexec/linfer-cdsp-bionic";
+        ADSP_LIBRARY_PATH = "${cfg.package}/lib/linfer;/vendor/dsp/cdsp;/vendor/lib/rfsa/adsp;/vendor/dsp";
+      } // cfg.environment;
       serviceConfig = {
         ExecStart = lib.escapeShellArgs (
           [
@@ -95,6 +104,7 @@ in
             "--prefix-entries"
             (toString cfg.prefixEntries)
           ]
+          ++ lib.optional cfg.cdspPassthrough "--cdsp"
           ++ cfg.extraArgs
         );
         Restart = "on-failure";
@@ -107,6 +117,26 @@ in
         NoNewPrivileges = true;
         ProtectSystem = "strict";
         ProtectHome = true;
+      }
+      // lib.optionalAttrs cfg.cdspPassthrough {
+        BindReadOnlyPaths = [ "/system" "/vendor" "/apex" ];
+        DevicePolicy = "closed";
+        # systemd expands globs on kernel device groups, never on /dev paths.
+        # Include common misc-device paths for drivers sharing major 10.
+        DeviceAllow = [
+          "char-adsprpc-smd* rw"
+          "char-fastrpc* rw"
+          "char-dma_heap* rw"
+          "char-dma-heap* rw"
+          "/dev/adsprpc-smd rw"
+          "/dev/adsprpc-smd-secure rw"
+          "/dev/fastrpc-cdsp rw"
+          "/dev/fastrpc-cdsp-secure rw"
+          "/dev/dma_heap/system rw"
+          "/dev/dma_heap/system-uncached rw"
+          "/dev/dma_heap/qcom,system rw"
+          "/dev/dma_heap/qcom,system-uncached rw"
+        ];
       }
       // lib.optionalAttrs (cfg.supplementaryGroups != [ ]) {
         SupplementaryGroups = cfg.supplementaryGroups;

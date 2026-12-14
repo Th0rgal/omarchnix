@@ -52,6 +52,10 @@ jobs:
     # A cold WebKit build takes hours; hosted runners stop at 360 minutes regardless.
     timeout-minutes: 480
     steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: scripts
+
       - name: Move the Nix store to the large disk
         if: runner.environment == 'github-hosted'
         run: |
@@ -131,6 +135,20 @@ jobs:
           nix copy --to "$S3_STORE&secret-key=$KEY_FILE" "${{ steps.drv.outputs.attr }}^*"
           nix path-info --store "$S3_STORE" "${{ steps.drv.outputs.out }}" >/dev/null
           echo "Pushed and verified in the OVH cache." >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Ensure public HTTPS read access on the OVH Nix cache
+        if: steps.drv.outcome == 'success'
+        env:
+          AWS_ACCESS_KEY_ID: ${{ secrets.NIX_CACHE_S3_ACCESS_KEY }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.NIX_CACHE_S3_SECRET_KEY }}
+        run: |
+          set -euo pipefail
+          [ -n "${AWS_ACCESS_KEY_ID:-}" ] || { echo "cache secrets missing" >&2; exit 1; }
+          attr="${{ steps.drv.outputs.attr }}"
+          out_path="$(nix eval --raw "$attr.out.outPath")"
+          dev_path="$(nix eval --raw "$attr.dev.outPath")"
+          python3 scripts/ensure_nix_cache_public.py "$out_path" "$dev_path"
+          echo "Verified unauthenticated HTTPS substitution for $out_path and $dev_path." >> "$GITHUB_STEP_SUMMARY"
 
       - name: End-to-end test of orb-webview-host
         # LeanUI's out-of-process web view (Orb P1 and later): page load, pixels, JS bridge,

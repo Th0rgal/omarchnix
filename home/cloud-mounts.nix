@@ -60,6 +60,10 @@ let
     pkgs.util-linux
   ];
 
+  # Match only Apple's explicit rejection, never a timeout or a generic FUSE EIO.
+  sessionError = "Invalid global session";
+  reconnectHint = "Run cloud reconnect apple in a terminal to sign in again.";
+
   mkMountService =
     _name: m:
     let
@@ -93,6 +97,20 @@ let
         (
           ${pkgs.coreutils}/bin/timeout 25 ${pkgs.coreutils}/bin/ls -1 "$mp" >/dev/null 2>&1 || true
         ) >/dev/null 2>&1 &
+        ${lib.optionalString (m.remote == "apple") ''
+          # Follow this mount only, including errors from the initial warm-up.
+          # The watcher shares the unit's lifetime and never initiates 2FA.
+          (
+            ${pkgs.systemd}/bin/journalctl --user --follow --no-tail --quiet \
+              "_SYSTEMD_INVOCATION_ID=$INVOCATION_ID" --grep=${lib.escapeShellArg sessionError} |
+            while IFS= read -r _; do
+              if ${pkgs.coreutils}/bin/timeout 5 ${pkgs.libnotify}/bin/notify-send \
+                -u critical "iCloud Drive needs sign-in" ${lib.escapeShellArg reconnectHint}; then
+                break
+              fi
+            done
+          ) >/dev/null 2>&1 &
+        ''}
         exit 0
       '';
 
@@ -173,9 +191,9 @@ let
     usage() {
       cat <<'EOF'
     Usage:
-      cloud status                  Show iCloud & Google Drive mount status and local cache size
+      cloud status                  Check mount readability and show local cache size
       cloud setup <apple|google>    Configure credentials interactively and mount immediately
-      cloud reconnect <apple|google> Refresh OAuth / 30-day Apple 2FA token and remount
+      cloud reconnect <apple|google> Sign in again, remount and verify access
       cloud restart [apple|google]  Restart one or both cloud mount services
       cloud stop [apple|google]     Stop and unmount one or both cloud drives
       cloud clean-cache             Stop mounts, clear ~/.cache/rclone/vfs*, and remount
@@ -186,15 +204,49 @@ let
       rclone listremotes 2>/dev/null | grep -qxF "$1:"
     }
 
+    check_mount() {
+      local name="$1" mp="$2" invocation
+      if ! mountpoint -q "$mp" 2>/dev/null; then
+        echo "unmounted"
+        return 1
+      fi
+      if timeout -k 2 10 ls -A -- "$mp" >/dev/null 2>&1; then
+        echo "readable"
+        return 0
+      fi
+      if [[ "$name" == apple ]]; then
+        invocation="$(systemctl --user show rclone-apple.service -p InvocationID --value 2>/dev/null || true)"
+        if [[ -n "$invocation" ]] && journalctl --user -q -n 1 \
+          "_SYSTEMD_INVOCATION_ID=$invocation" --grep=${lib.escapeShellArg sessionError} >/dev/null 2>&1; then
+          echo "sign-in required. ${reconnectHint}"
+          return 1
+        fi
+      fi
+      echo "unreadable"
+      return 1
+    }
+
+    restart_and_verify() {
+      local name="$1" mp result
+      case "$name" in
+        apple) mp=${lib.escapeShellArg mounts.apple.mountPoint} ;;
+        google) mp=${lib.escapeShellArg mounts.google.mountPoint} ;;
+      esac
+      systemctl --user restart "rclone-$name.service"
+      if ! result="$(check_mount "$name" "$mp")"; then
+        echo "$mp — $result" >&2
+        return 1
+      fi
+      echo "$mp — $result"
+    }
+
     show_one() {
       local name="$1" label="$2" mp="$3" unit="rclone-$1.service"
-      local cfg_state="unconfigured" mnt_state="unmounted" svc_state
+      local cfg_state="unconfigured" mnt_state svc_state
       if has_remote "$name"; then
         cfg_state="configured"
       fi
-      if mountpoint -q "$mp" 2>/dev/null; then
-        mnt_state="mounted"
-      fi
+      mnt_state="$(check_mount "$name" "$mp" || true)"
       svc_state="$(systemctl --user is-active "$unit" 2>/dev/null || true)"
       printf "%-14s %-14s %-12s service=%-10s %s\n" "$label" "[$cfg_state]" "[$mnt_state]" "$svc_state" "$mp"
     }
@@ -220,15 +272,13 @@ let
             echo "Configuring iCloud Drive ('apple:' -> ${mounts.apple.mountPoint})"
             echo "Note: If Apple Advanced Data Protection is enabled, ensure 'Access iCloud Data on the Web' is ON in iCloud Settings."
             rclone config create apple iclouddrive service=drive --all --no-output
-            systemctl --user restart rclone-apple.service
-            systemctl --user status --no-pager rclone-apple.service || true
+            restart_and_verify apple
             ;;
           google)
             echo "Configuring Google Drive ('google:' -> ${mounts.google.mountPoint})"
             echo "Tip: Supplying your own Google Cloud Desktop OAuth client_id & client_secret avoids shared API rate limits."
             rclone config create google drive scope=drive --all --no-output
-            systemctl --user restart rclone-google.service
-            systemctl --user status --no-pager rclone-google.service || true
+            restart_and_verify google
             ;;
           *)
             echo "Specify 'apple' or 'google': cloud setup <apple|google>" >&2
@@ -241,8 +291,7 @@ let
         case "$target" in
           apple|google)
             rclone config reconnect "$target:"
-            systemctl --user restart "rclone-$target.service"
-            systemctl --user status --no-pager "rclone-$target.service" || true
+            restart_and_verify "$target"
             ;;
           *)
             echo "Specify 'apple' or 'google': cloud reconnect <apple|google>" >&2

@@ -97,20 +97,6 @@ let
         (
           ${pkgs.coreutils}/bin/timeout 25 ${pkgs.coreutils}/bin/ls -1 "$mp" >/dev/null 2>&1 || true
         ) >/dev/null 2>&1 &
-        ${lib.optionalString (m.remote == "apple") ''
-          # Follow this mount only, including errors from the initial warm-up.
-          # The watcher shares the unit's lifetime and never initiates 2FA.
-          (
-            ${pkgs.systemd}/bin/journalctl --user --follow --no-tail --quiet \
-              "_SYSTEMD_INVOCATION_ID=$INVOCATION_ID" --grep=${lib.escapeShellArg sessionError} |
-            while IFS= read -r _; do
-              if ${pkgs.coreutils}/bin/timeout 5 ${pkgs.libnotify}/bin/notify-send \
-                -u critical "iCloud Drive needs sign-in" ${lib.escapeShellArg reconnectHint}; then
-                break
-              fi
-            done
-          ) >/dev/null 2>&1 &
-        ''}
         exit 0
       '';
 
@@ -410,6 +396,38 @@ in
     systemd.user.services = {
       rclone-apple = mkMountService "apple" mounts.apple;
       rclone-google = mkMountService "google" mounts.google;
+
+      # Follow only this mount invocation, including errors from its initial warm-up.
+      # Start the terminal in a separate unit so remounting cannot kill the prompt.
+      icloud-signin = {
+        Unit = {
+          Description = "Offer sign-in when Apple rejects the iCloud Drive session";
+          After = [ "rclone-apple.service" ];
+          PartOf = [ "rclone-apple.service" ];
+        };
+        Install.WantedBy = [ "rclone-apple.service" ];
+        Service = {
+          ExecStart = pkgs.writeShellScript "icloud-signin" ''
+            set -eu
+            invocation="$(${pkgs.systemd}/bin/systemctl --user show rclone-apple.service -p InvocationID --value)"
+            [[ -n "$invocation" ]] || exit 0
+
+            while IFS= read -r _; do
+              if ! action="$(${pkgs.libnotify}/bin/notify-send -u critical -t 0 \
+                --action=signin="Sign in" "iCloud Drive needs sign-in" \
+                "Choose Sign in or run cloud reconnect apple. Type sms at the code prompt to use a trusted phone number.")"; then
+                continue
+              fi
+              [[ "$action" == signin ]] || exit 0
+              ${pkgs.systemd}/bin/systemd-run --user --collect --quiet \
+                ${pkgs.xdg-terminal-exec}/bin/xdg-terminal-exec --title="iCloud Drive sign-in" --hold -- \
+                ${cloudHelper}/bin/cloud reconnect apple
+              exit 0
+            done < <(${pkgs.systemd}/bin/journalctl --user --follow --no-tail --quiet \
+              "_SYSTEMD_INVOCATION_ID=$invocation" --grep=${lib.escapeShellArg sessionError})
+          '';
+        };
+      };
 
       # Periodically warm the top-level cloud mount directories so OAuth / iCloud
       # sessions stay authenticated and root VFS listings remain cached in RAM

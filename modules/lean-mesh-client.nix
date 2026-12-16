@@ -553,9 +553,10 @@ let
             elif kind == "direct_lan" and direct_mode == "p2p":
                 kind = "direct_p2p"
             if target_ep and not target_ep.startswith("0.0.0.0:"):
-                if target_ep != cur["endpoint"]:
-                    # Toggle persistent-keepalive 0 -> 25 so kernel WireGuard immediately
-                    # initiates an authenticated handshake on the newly selected endpoint.
+                hs_stale = cur["handshake"] == 0 or (now - cur["handshake"]) > max_stale
+                if target_ep != cur["endpoint"] or hs_stale:
+                    # Toggle persistent-keepalive 0 -> 25 and re-set endpoint so kernel WireGuard
+                    # immediately rebinds onto the active route and initiates a fresh handshake.
                     subprocess.run(
                         ["wg", "set", iface, "peer", pk, "persistent-keepalive", "0"],
                         check=False,
@@ -588,6 +589,44 @@ let
             json.dump(status_summary, fh)
         os.chmod(tmp_status, 0o644)
         os.replace(tmp_status, status_file)
+        PY
+        elif ip link show dev "$iface" >/dev/null 2>&1; then
+          # Non-roaming planes (e.g. `paloma` / `wg-leanmesh0`): re-kick peers with a missing
+          # or stale (>180s) handshake after Wi-Fi switches, DHCP renewals, or suspend/resume.
+          python3 - "$state_dir/manifest.json" "$iface" "$node_name" <<'PY'
+        import json, subprocess, sys, time
+
+        manifest_path, iface, self_name = sys.argv[1:4]
+        manifest = json.loads(open(manifest_path, "r", encoding="utf-8").read())
+        dump_out = subprocess.run(["wg", "show", iface, "dump"], capture_output=True, text=True)
+        if dump_out.returncode != 0:
+            sys.exit(0)
+        wg_state = {}
+        for idx, line in enumerate(dump_out.stdout.splitlines()):
+            cols = line.split("\t")
+            if idx > 0 and len(cols) >= 8:
+                wg_state[cols[0]] = {
+                    "endpoint": cols[2] if cols[2] != "(none)" else "",
+                    "handshake": int(cols[4] or "0"),
+                    "keepalive": cols[7],
+                }
+        now = int(time.time())
+        for peer in manifest.get("peers", []):
+            if peer.get("name") == self_name or peer.get("revoked"):
+                continue
+            pk = peer.get("wg_pubkey") or ""
+            cur = wg_state.get(pk)
+            if not cur:
+                continue
+            ep = (peer.get("endpoint") or "").strip() or cur["endpoint"]
+            if not ep:
+                continue
+            hs_stale = cur["handshake"] == 0 or (now - cur["handshake"]) > 180
+            if hs_stale:
+                subprocess.run(["wg", "set", iface, "peer", pk, "persistent-keepalive", "0"], check=False)
+                subprocess.run(["wg", "set", iface, "peer", pk, "endpoint", ep, "persistent-keepalive", "25"], check=False)
+            elif cur["keepalive"] != "25":
+                subprocess.run(["wg", "set", iface, "peer", pk, "persistent-keepalive", "25"], check=False)
         PY
         fi
       '';
@@ -708,35 +747,61 @@ in
             CPUAffinity = "0-3";
           };
         }
-      ) (lib.filterAttrs (_: inst: inst.roamingPeers != [ ]) enabledInstances));
-
-    # Trigger roaming reconciliation immediately on real NetworkManager link/route changes
-    # instead of waking the CPU every 15 seconds when the network is stationary.
-    networking.networkmanager.dispatcherScripts =
-      lib.mkIf ((lib.filterAttrs (_: inst: inst.roamingPeers != [ ]) enabledInstances) != { })
-        [
-          {
-            type = "basic";
-            source = pkgs.writeShellScript "90-lean-mesh-roam-dispatch" ''
-              action="''${2:-}"
-              case "$action" in
-                up|down|dhcp4-change|dhcp6-change|connectivity-change)
-                  ${lib.concatStringsSep "\n" (
-                    lib.mapAttrsToList (
-                      name: _inst:
-                      "${pkgs.systemd}/bin/systemctl start --no-block lean-mesh-${name}-roam.service >/dev/null 2>&1 || true"
-                    ) (lib.filterAttrs (_: inst: inst.roamingPeers != [ ]) enabledInstances)
-                  )}
-                  ;;
-              esac
+      ) enabledInstances)
+      // {
+        lean-mesh-resume = {
+          description = "Re-kick all Lean-Mesh WireGuard planes after suspend/hibernate";
+          wantedBy = [
+            "suspend.target"
+            "hibernate.target"
+            "hybrid-sleep.target"
+            "suspend-then-hibernate.target"
+          ];
+          after = [
+            "suspend.target"
+            "hibernate.target"
+            "hybrid-sleep.target"
+            "suspend-then-hibernate.target"
+          ];
+          serviceConfig = {
+            Type = "oneshot";
+            ExecStart = pkgs.writeShellScript "lean-mesh-resume" ''
+              ${lib.concatStringsSep "\n" (
+                lib.mapAttrsToList (
+                  name: _inst:
+                  "${pkgs.systemd}/bin/systemctl start --no-block lean-mesh-${name}-roam.service >/dev/null 2>&1 || true"
+                ) enabledInstances
+              )}
             '';
-          }
-        ];
+          };
+        };
+      };
+
+    # Trigger mesh reconciliation immediately on real NetworkManager link/route changes
+    # for every enabled plane (`paloma` and `personal`) instead of waking the CPU every 15s.
+    networking.networkmanager.dispatcherScripts = [
+      {
+        type = "basic";
+        source = pkgs.writeShellScript "90-lean-mesh-roam-dispatch" ''
+          action="''${2:-}"
+          case "$action" in
+            up|down|dhcp4-change|dhcp6-change|connectivity-change)
+              ${lib.concatStringsSep "\n" (
+                lib.mapAttrsToList (
+                  name: _inst:
+                  "${pkgs.systemd}/bin/systemctl start --no-block lean-mesh-${name}-roam.service >/dev/null 2>&1 || true"
+                ) enabledInstances
+              )}
+              ;;
+          esac
+        '';
+      }
+    ];
 
     systemd.timers = lib.mapAttrs' (
       name: _inst:
       lib.nameValuePair "lean-mesh-${name}-roam" {
-        description = "Fallback periodic roaming check for Lean-Mesh (${name})";
+        description = "Fallback periodic roaming & handshake check for Lean-Mesh (${name})";
         wantedBy = [ "timers.target" ];
         timerConfig = {
           OnBootSec = "30s";
@@ -744,6 +809,6 @@ in
           AccuracySec = "30s";
         };
       }
-    ) (lib.filterAttrs (_: inst: inst.roamingPeers != [ ]) enabledInstances);
+    ) enabledInstances;
   };
 }

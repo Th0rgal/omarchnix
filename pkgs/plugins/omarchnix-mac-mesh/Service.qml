@@ -30,28 +30,37 @@ Item {
   readonly property var activeLeases: snapshot && Array.isArray(snapshot.active) ? snapshot.active : []
   readonly property var planes: snapshot && snapshot.planes ? snapshot.planes : ({})
 
+  function isHandshakeFresh(hs) {
+    var ts = Number(hs || 0)
+    return ts > 0 && (nowSec - ts) <= 180
+  }
+
   readonly property bool palomaUp: !!(planes.paloma && planes.paloma.up)
+  readonly property bool palomaFresh: palomaUp && isHandshakeFresh(planes.paloma && planes.paloma.latest_handshake)
   readonly property bool personalUp: !!(planes.personal && planes.personal.up)
+  readonly property bool personalFresh: personalUp && isHandshakeFresh(planes.personal && planes.personal.latest_handshake)
   readonly property bool tetherUp: !!(planes.tether && planes.tether.up)
 
   readonly property string umbrelTransportLabel: {
     if (!personalUp) return "Offline"
     var roam = planes.personal && planes.personal.roam ? planes.personal.roam.umbrel : null
-    if (roam && roam.path_kind === "direct_lan") return "Direct LAN"
-    if (roam && roam.path_kind === "direct_wan") return "Direct WAN"
-    if (roam && roam.path_kind === "direct_p2p") return "Direct P2P"
-    if (roam && roam.path_kind === "control_plane_relay") return "Relay (:51890)"
-    return "Connected"
+    var suffix = roam && !isHandshakeFresh(roam.last_handshake) ? " (stale)" : ""
+    if (roam && roam.path_kind === "direct_lan") return "Direct LAN" + suffix
+    if (roam && roam.path_kind === "direct_wan") return "Direct WAN" + suffix
+    if (roam && roam.path_kind === "direct_p2p") return "Direct P2P" + suffix
+    if (roam && roam.path_kind === "control_plane_relay") return "Relay (:51890)" + suffix
+    return personalFresh ? "Connected" : "Stale"
   }
 
   readonly property string sparkTransportLabel: {
     if (!personalUp) return "Offline"
     var roam = planes.personal && planes.personal.roam ? planes.personal.roam["dgx-spark"] : null
-    if (roam && roam.path_kind === "direct_lan") return "Direct LAN"
-    if (roam && roam.path_kind === "direct_wan") return "Direct WAN"
-    if (roam && roam.path_kind === "direct_p2p") return "Direct P2P"
-    if (roam && roam.path_kind === "control_plane_relay") return "Relay (:51890)"
-    return roam ? "Connected" : "Standby"
+    var suffix = roam && !isHandshakeFresh(roam.last_handshake) ? " (stale)" : ""
+    if (roam && roam.path_kind === "direct_lan") return "Direct LAN" + suffix
+    if (roam && roam.path_kind === "direct_wan") return "Direct WAN" + suffix
+    if (roam && roam.path_kind === "direct_p2p") return "Direct P2P" + suffix
+    if (roam && roam.path_kind === "control_plane_relay") return "Relay (:51890)" + suffix
+    return roam ? (personalFresh ? "Connected" : "Stale") : "Standby"
   }
 
   readonly property bool hasPending: pendingRequests.length > 0

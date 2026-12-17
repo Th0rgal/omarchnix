@@ -465,11 +465,26 @@ in
       };
 
       # Bound concurrent Nix sandbox builds on 8-core / 16 GiB unified-memory M2 Air
-      # so parallel coding-agent evaluations/VMs/compiles cannot spawn 8 simultaneous
+      # so local fallback evaluations/VMs/compiles cannot spawn simultaneous
       # multi-GiB `qemu` / `lean` / `rustc` derivations and exhaust RAM + swap.
+      # Remote builders (e.g. dgx-spark) keep their own `maxJobs` independently.
       nix.settings = {
-        max-jobs = lib.mkDefault 2;
+        max-jobs = lib.mkDefault 1;
         cores = lib.mkDefault 4;
+      };
+
+      # Activate systemd-oomd with PSI memory-pressure enforcement on user/app slices
+      # so runaway builds or leaking Electron tabs are killed cleanly instead of
+      # freezing the desktop compositor in sustained swap thrashing.
+      systemd.oomd = {
+        enable = lib.mkDefault true;
+        enableRootSlice = lib.mkDefault true;
+        enableSystemSlice = lib.mkDefault true;
+        enableUserSlices = lib.mkDefault true;
+        settings.OOM = {
+          DefaultMemoryPressureLimit = lib.mkDefault "60%";
+          DefaultMemoryPressureDurationSec = lib.mkDefault "20s";
+        };
       };
 
       systemd.services.avahi-daemon.serviceConfig = lib.optionalAttrs cfg.efficiencyCoreSteering {
@@ -512,6 +527,7 @@ in
             "opencode"
             "ourad"
             "omarchy-shell"
+            "omarchnix-reaper"
             "omarchy-orb-agent-sync"
             "smartconnectd"
             "rencal-notifierd"
@@ -538,7 +554,9 @@ in
       );
 
       systemd.services.nix-daemon.serviceConfig = {
-        MemoryHigh = lib.mkDefault "10G";
+        MemoryHigh = lib.mkDefault "6G";
+        MemoryMax = lib.mkDefault "8G";
+        CPUQuota = lib.mkDefault "350%";
         CPUWeight = lib.mkDefault 25;
         IOWeight = lib.mkDefault 25;
       }

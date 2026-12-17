@@ -1602,7 +1602,7 @@ in
         {
           name = "orb-vibrancy";
           match = {
-            class = "^(orb-desktop|orb-desktop-dev|\\.orb-desktop-unwrapped|orb|md\\.thomas\\.scribe|scribe-shell)$";
+            class = "^(orb-desktop|orb-desktop-dev|\\.orb-desktop-unwrapped|orb|scribe|md\\.thomas\\.scribe|scribe-shell|\\.scribe-shell-unwrapped|folio-photos|\\.folio-photos-desktop-unwrapped|fuji-bridge|\\.fuji-bridge-desktop-unwrapped|relay|relay-shell|\\.relay-shell-unwrapped)$";
           };
           rounding = theme.ui.rounding;
           border_size = theme.ui.borderSize;

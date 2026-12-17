@@ -77,8 +77,12 @@ const WHITELIST_CLASSES: &[&str] = &[
     "flea",
     "com.thisisgm.flea",
     "scribe",
+    "scribe-shell",
     "folio",
+    "folio-photos",
     "fuji-bridge",
+    "relay",
+    "relay-shell",
     "hyprland",
     "hyprlock",
     "quickshell",
@@ -648,8 +652,15 @@ mod tests {
     fn whitelist_and_eligibility_are_safe() {
         assert!(is_whitelisted("com.mitchellh.ghostty"));
         assert!(is_whitelisted("orb-desktop"));
+        assert!(is_whitelisted("scribe"));
+        assert!(is_whitelisted("scribe-shell"));
+        assert!(is_whitelisted("folio-photos"));
+        assert!(is_whitelisted("fuji-bridge"));
+        assert!(is_whitelisted("relay"));
         assert!(!is_freeze_eligible("com.mitchellh.ghostty"));
         assert!(!is_freeze_eligible("orb-desktop"));
+        assert!(!is_freeze_eligible("folio-photos"));
+        assert!(!is_freeze_eligible("fuji-bridge"));
         assert!(!is_freeze_eligible("flea"));
         assert!(is_freeze_eligible("helium"));
         assert!(is_freeze_eligible("claude-desktop"));

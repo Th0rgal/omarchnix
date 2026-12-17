@@ -151,10 +151,7 @@ let
         manifestUrl = lib.mkOption {
           type = lib.types.nullOr lib.types.str;
           default =
-            if name == "paloma" then
-              "https://orbcore.thomas.md/lean-mesh/paloma/manifest.json"
-            else
-              null;
+            if name == "paloma" then "https://orbcore.thomas.md/lean-mesh/paloma/manifest.json" else null;
           description = "Optional HTTPS/HTTP URL to fetch updated signed manifests (verified against pinned `coordinator.pub` + monotonic epoch ratchet before activation).";
         };
 

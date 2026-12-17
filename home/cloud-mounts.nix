@@ -107,6 +107,10 @@ let
         m.mountPoint
         "--devname"
         m.label
+        # No TCP listener. The socket lives inside the owner's private runtime directory.
+        "--rc"
+        "--rc-addr"
+        "unix://%t/flea-cloud-${m.remote}/rc.sock"
         "--attr-timeout"
         "5s"
         "--vfs-cache-mode"
@@ -143,6 +147,8 @@ let
       // lib.optionalAttrs onDemandEnabled { PartOf = onDemandTarget; };
       Service = {
         Type = "notify";
+        RuntimeDirectory = "flea-cloud-${m.remote}";
+        RuntimeDirectoryMode = "0700";
         Environment = [
           "PATH=/run/wrappers/bin:${mkServicePath}"
         ];
@@ -184,6 +190,13 @@ let
       cloud stop [apple|google]     Stop and unmount one or both cloud drives
       cloud clean-cache             Stop mounts, clear ~/.cache/rclone/vfs*, and remount
     EOF
+    }
+
+    new_account() {
+      local dir="''${XDG_STATE_HOME:-$HOME/.local/state}/flea"
+      mkdir -p "$dir"
+      uuidgen > "$dir/account-$1.new"
+      mv "$dir/account-$1.new" "$dir/account-$1"
     }
 
     has_remote() {
@@ -258,12 +271,14 @@ let
             echo "Configuring iCloud Drive ('apple:' -> ${mounts.apple.mountPoint})"
             echo "Note: If Apple Advanced Data Protection is enabled, ensure 'Access iCloud Data on the Web' is ON in iCloud Settings."
             rclone config create apple iclouddrive service=drive --all --no-output
+            new_account Apple
             restart_and_verify apple
             ;;
           google)
             echo "Configuring Google Drive ('google:' -> ${mounts.google.mountPoint})"
             echo "Tip: Supplying your own Google Cloud Desktop OAuth client_id & client_secret avoids shared API rate limits."
             rclone config create google drive scope=drive --all --no-output
+            new_account Google
             restart_and_verify google
             ;;
           *)
@@ -359,6 +374,8 @@ in
   };
 
   config = lib.mkIf cfg.enable {
+    home.sessionVariables.FLEA_CLOUD_ROOT = cfg.baseDir;
+
     home.packages = [
       pkgs.rclone
       cloudHelper
@@ -394,6 +411,20 @@ in
         '';
 
     systemd.user.services = {
+      flea-cloud-index = {
+        Unit = {
+          Description = "Index a bounded batch of Flea cloud folders on AC";
+          ConditionACPower = true;
+        };
+        Service = {
+          Type = "oneshot";
+          Environment = "FLEA_CLOUD_ROOT=${cfg.baseDir}";
+          ExecStart = "${pkgs.flea}/bin/flea-cloud --index";
+          Nice = 15;
+          TimeoutStartSec = "90s";
+        };
+      };
+
       rclone-apple = mkMountService "apple" mounts.apple;
       rclone-google = mkMountService "google" mounts.google;
 
@@ -452,6 +483,16 @@ in
           '';
         };
       };
+    };
+
+    systemd.user.timers.flea-cloud-index = {
+      Unit.Description = "Progressively index mounted cloud folders";
+      Timer = {
+        OnStartupSec = "3min";
+        OnUnitInactiveSec = "15min";
+        RandomizedDelaySec = "1min";
+      };
+      Install.WantedBy = onDemandTarget;
     };
 
     systemd.user.timers.rclone-keepwarm = {

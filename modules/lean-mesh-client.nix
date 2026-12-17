@@ -150,8 +150,18 @@ let
 
         manifestUrl = lib.mkOption {
           type = lib.types.nullOr lib.types.str;
-          default = null;
+          default =
+            if name == "paloma" then
+              "https://orbcore.thomas.md/lean-mesh/paloma/manifest.json"
+            else
+              null;
           description = "Optional HTTPS/HTTP URL to fetch updated signed manifests (verified against pinned `coordinator.pub` + monotonic epoch ratchet before activation).";
+        };
+
+        autoRenewDays = lib.mkOption {
+          type = lib.types.ints.unsigned;
+          default = 14;
+          description = "When `coordinator.seed` is present in `stateDir`, automatically re-sign and bump the manifest epoch (30-day TTL) whenever the manifest or any non-revoked peer has fewer than this many days remaining (0 disables).";
         };
 
         denyTetherLateralGid = lib.mkOption {
@@ -207,6 +217,8 @@ let
         overlay_cidr=${lib.escapeShellArg inst.overlayAddress}
         listen_port=${toString inst.listenPort}
         manifest_url=${lib.escapeShellArg (inst.manifestUrl or "")}
+        auto_renew_days=${toString inst.autoRenewDays}
+        manifest_updated=0
 
         install -d -m 0700 "$state_dir" "$state_dir/psks" "$run_dir"
         install -d -m 0755 "/run/lean-mesh-$iface"
@@ -231,17 +243,22 @@ let
           if curl -fsSL --max-time 8 "$manifest_url" -o "$tmp_mf" 2>/dev/null; then
             coord_hex="$(tr -d ' \t\r\n' < "$state_dir/coordinator.pub" | tr '[:upper:]' '[:lower:]')"
             cand_coord="$(jq -r '.coordinator_pubkey_hex // ""' "$tmp_mf" 2>/dev/null | tr '[:upper:]' '[:lower:]')"
+            cand_epoch="$(jq -r '.epoch // 0' "$tmp_mf" 2>/dev/null || echo 0)"
+            cand_panic="$(jq -r '.panic_seq // 0' "$tmp_mf" 2>/dev/null || echo 0)"
             if [ -n "$coord_hex" ] && [ "$cand_coord" = "$coord_hex" ] && \
+              { [ "$cand_epoch" -gt "$cur_epoch" ] || [ "$cand_panic" -gt "$cur_panic" ] || [ ! -s "$state_dir/manifest.json" ]; } && \
               lean-mesh verify-manifest \
                 --manifest "$tmp_mf" \
                 --current-epoch "$cur_epoch" \
                 --current-panic-seq "$cur_panic" >/dev/null 2>&1; then
               install -m 0600 "$tmp_mf" "$state_dir/manifest.json"
-              cur_epoch="$(jq -r '.epoch // 0' "$state_dir/manifest.json")"
-              cur_panic="$(jq -r '.panic_seq // 0' "$state_dir/manifest.json")"
+              cur_epoch="$cand_epoch"
+              cur_panic="$cand_panic"
               jq -n --argjson e "$cur_epoch" --argjson p "$cur_panic" '{epoch: $e, panic_seq: $p}' > "$state_dir/ratchet-state.json.tmp"
               chmod 0600 "$state_dir/ratchet-state.json.tmp"
               mv -f "$state_dir/ratchet-state.json.tmp" "$state_dir/ratchet-state.json"
+              manifest_updated=1
+              echo "lean-mesh($iface): fetched and verified manifest epoch $cur_epoch from $manifest_url"
             fi
           fi
           rm -f "$tmp_mf"
@@ -274,7 +291,59 @@ let
           mv -f "$state_dir/ratchet-state.json.tmp" "$state_dir/ratchet-state.json"
         fi
 
-        if [ "$mode" = "apply" ]; then
+        # Local coordinator auto-renewal: when `coordinator.seed` is present on this host
+        # (e.g. `personal` plane on `m2air`), renew manifest + all peer `expires_at` (30-day
+        # `LeanMesh.Kernel` TTL) whenever fewer than `auto_renew_days` remain.
+        if [ "$auto_renew_days" -gt 0 ] && [ -s "$state_dir/coordinator.seed" ]; then
+          now_ts="$(date +%s)"
+          min_exp="$(jq -r '[.expires_at, (.peers[] | select(.revoked | not) | .expires_at)] | map(select(. != null)) | min // 0' "$state_dir/manifest.json" 2>/dev/null || echo 0)"
+          renew_window=$((auto_renew_days * 86400))
+          if [ "$min_exp" -gt 0 ] && [ $((min_exp - now_ts)) -lt "$renew_window" ]; then
+            new_exp=$((now_ts + 2592000))
+            tmp_unsigned="$run_dir/manifest.renew.unsigned.json"
+            tmp_signed="$run_dir/manifest.renew.signed.json"
+            if jq --argjson now "$now_ts" --argjson exp "$new_exp" '
+              .epoch = (.epoch + 1) |
+              .issued_at = $now |
+              .expires_at = $exp |
+              .peers = [.peers[] | .expires_at = $exp]
+            ' "$state_dir/manifest.json" > "$tmp_unsigned" && \
+              lean-mesh sign-manifest \
+                --manifest "$tmp_unsigned" \
+                --signing-key-file "$state_dir/coordinator.seed" \
+                --output "$tmp_signed" >/dev/null && \
+              lean-mesh verify-manifest \
+                --manifest "$tmp_signed" \
+                --current-epoch "$mf_epoch" >/dev/null 2>&1; then
+              install -m 0600 "$tmp_signed" "$state_dir/manifest.json"
+              mf_epoch="$(jq -r '.epoch // 0' "$state_dir/manifest.json")"
+              mf_panic="$(jq -r '.panic_seq // 0' "$state_dir/manifest.json")"
+              jq -n --argjson e "$mf_epoch" --argjson p "$mf_panic" '{epoch: $e, panic_seq: $p}' > "$state_dir/ratchet-state.json.tmp"
+              chmod 0600 "$state_dir/ratchet-state.json.tmp"
+              mv -f "$state_dir/ratchet-state.json.tmp" "$state_dir/ratchet-state.json"
+              manifest_updated=1
+              echo "lean-mesh($iface): auto-renewed local manifest to epoch $mf_epoch (expires_at=$new_exp)"
+            else
+              echo "lean-mesh($iface): WARNING: local manifest auto-renewal failed (keeping epoch $mf_epoch)" >&2
+            fi
+            rm -f "$tmp_unsigned" "$tmp_signed"
+          fi
+        fi
+
+        # Publish non-secret manifest expiry telemetry for desktop status / health checks.
+        now_ts="$(date +%s)"
+        jq --argjson now "$now_ts" '{
+          epoch: (.epoch // 0),
+          issued_at: (.issued_at // 0),
+          expires_at: (.expires_at // 0),
+          min_peer_expires_at: ([.peers[] | select(.revoked | not) | .expires_at] | map(select(. != null)) | min // 0),
+          remaining_secs: (([.expires_at, (.peers[] | select(.revoked | not) | .expires_at)] | map(select(. != null)) | min // 0) - $now),
+          updated_at: $now
+        }' "$state_dir/manifest.json" > "/run/lean-mesh-$iface/manifest-status.json.tmp" 2>/dev/null && \
+          chmod 0644 "/run/lean-mesh-$iface/manifest-status.json.tmp" && \
+          mv -f "/run/lean-mesh-$iface/manifest-status.json.tmp" "/run/lean-mesh-$iface/manifest-status.json" || true
+
+        if [ "$mode" = "apply" ] || [ "$manifest_updated" = "1" ]; then
           umask 077
           lean-mesh render-wg \
             --manifest "$state_dir/manifest.json" \
@@ -291,13 +360,29 @@ let
             --nft-table "$nft_tbl" \
             ${denyArg} > "$run_dir/nft.conf"
 
+          expected_peers="$(jq -r --arg self "$node_name" '[.peers[] | select(.name != $self and (.revoked | not))] | length' "$state_dir/manifest.json" 2>/dev/null || echo 0)"
+          rendered_peers="$(grep -c '^\[Peer\]' "$run_dir/wg.conf" || true)"
+          if [ "$expected_peers" -gt 0 ] && [ "$rendered_peers" -eq 0 ]; then
+            echo "lean-mesh($iface): ERROR: render-wg produced 0 peers for manifest epoch $mf_epoch (expected $expected_peers; per-peer expires_at likely expired!)" >&2
+            if ip link show dev "$iface" >/dev/null 2>&1 && [ "$(wg show "$iface" peers 2>/dev/null | wc -l)" -gt 0 ]; then
+              echo "lean-mesh($iface): keeping existing live WireGuard peers instead of wiping to 0" >&2
+              skip_wg_setconf=1
+            else
+              skip_wg_setconf=0
+            fi
+          else
+            skip_wg_setconf=0
+          fi
+
           if ! ip link show dev "$iface" >/dev/null 2>&1; then
             ip link add dev "$iface" type wireguard
           fi
-          ip -4 addr flush dev "$iface" 2>/dev/null || true
-          ip -4 addr add "$overlay_cidr" dev "$iface"
-          wg setconf "$iface" "$run_dir/wg.conf"
-          ip link set mtu 1420 up dev "$iface"
+          if [ "$skip_wg_setconf" = "0" ]; then
+            ip -4 addr flush dev "$iface" 2>/dev/null || true
+            ip -4 addr add "$overlay_cidr" dev "$iface"
+            wg setconf "$iface" "$run_dir/wg.conf"
+            ip link set mtu 1420 up dev "$iface"
+          fi
 
           nft delete table inet "$nft_tbl" 2>/dev/null || true
           nft -f "$run_dir/nft.conf"
@@ -392,7 +477,11 @@ let
             if not peer or peer.get("revoked"):
                 continue
             pk = peer["wg_pubkey"]
-            cur = wg_state.get(pk, {"endpoint": "", "handshake": 0, "keepalive": "off"})
+            if pk not in wg_state:
+                # Never create bare peer stubs (`allowed ips: (none)`, missing PSK) when
+                # `render-wg` omitted this peer (e.g. expired `peers[].expires_at`).
+                continue
+            cur = wg_state[pk]
             max_stale = int(rp["maxDirectStaleSecs"])
             prev = prev_summary.get(pname, {}) if isinstance(prev_summary.get(pname), dict) else {}
 

@@ -50,6 +50,7 @@
   zoxide,
   rclone,
   tailscale,
+  zenity,
 }:
 let
   pythonWithGi = python3.withPackages (ps: [ ps.pygobject3 ]);
@@ -112,13 +113,13 @@ let
 in
 rustPlatform.buildRustPackage (finalAttrs: {
   pname = "flea";
-  version = "0.4.3-th0rgal.3";
+  version = "0.4.3-th0rgal.4";
 
   src = fetchFromGitHub {
     owner = "Th0rgal";
     repo = "flea";
-    rev = "10f015cfe11c0ac251dd8b3082786fbd5c970196";
-    hash = "sha256-fXLhVIt855wHzpirn8+HFJ0t57ZE//0a+NHAhcCYRyg=";
+    rev = "04b2444ff3ad9fcc7ea31019bdc2bb229afa58f3";
+    hash = "sha256-TmcF4/4uCHdMRHXoznUr4MALuf7MInQNYPpeko50V0M=";
   };
 
   cargoHash = "sha256-Hj7lC1WrUD+amqV+AKoAuIs88HYjCeWYTbWGcPVCpCw=";
@@ -309,6 +310,7 @@ rustPlatform.buildRustPackage (finalAttrs: {
 
   installPhase = ''
     runHook preInstall
+    ${python3}/bin/python3 -B -m unittest discover -s cloud
 
     install -Dm755 target/*/release/flea "$out/bin/flea"
     install -Dm755 target/*/release/flea-gui "$out/bin/flea-gui"
@@ -332,6 +334,11 @@ rustPlatform.buildRustPackage (finalAttrs: {
         --prefix GI_TYPELIB_PATH : "${giTypelibPath}" \
         --prefix PATH : "/run/wrappers/bin:$out/bin:${runtimeBinPath}:/run/current-system/sw/bin"
     done
+
+    install -Dm644 cloud/{worker,store,transfers,outbox,snapshot,indexing}.py -t "$out/lib/flea/cloud"
+    makeWrapper "${python3}/bin/python3" "$out/bin/flea-cloud" \
+      --add-flags "-B -E -s $out/lib/flea/cloud/worker.py" \
+      --prefix PATH : "${zenity}/bin:${runtimeBinPath}:/run/current-system/sw/bin"
 
     install -Dm644 packaging/flea.portal -t "$out/share/xdg-desktop-portal/portals"
     install -Dm644 packaging/org.freedesktop.impl.portal.desktop.flea.service -t "$out/share/dbus-1/services"
@@ -378,6 +385,7 @@ rustPlatform.buildRustPackage (finalAttrs: {
       existing="$(patchelf --print-rpath "$bin")"
       patchelf --set-rpath "$existing:$rpath" "$bin"
       wrapProgram "$bin" \
+        --set FLEA_CLOUD_WORKER "$out/bin/flea-cloud" \
         --prefix PATH : "/run/wrappers/bin:$out/bin:${runtimeBinPath}" \
         --suffix PATH : "/run/current-system/sw/bin" \
         --prefix XDG_DATA_DIRS : "$out/share:${runtimeDataDirs}:/run/opengl-driver/share" \

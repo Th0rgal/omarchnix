@@ -113,13 +113,13 @@ let
 in
 rustPlatform.buildRustPackage (finalAttrs: {
   pname = "flea";
-  version = "0.4.3-th0rgal.4";
+  version = "0.4.3-th0rgal.5";
 
   src = fetchFromGitHub {
     owner = "Th0rgal";
     repo = "flea";
-    rev = "04b2444ff3ad9fcc7ea31019bdc2bb229afa58f3";
-    hash = "sha256-TmcF4/4uCHdMRHXoznUr4MALuf7MInQNYPpeko50V0M=";
+    rev = "a5acbe42e788350ebeebd445225e7e97b5a71d55";
+    hash = "sha256-RXfPxFJKXzdAohAE4hQPDvwnI3QZWOZoHwvinaZq3Yw=";
   };
 
   cargoHash = "sha256-Hj7lC1WrUD+amqV+AKoAuIs88HYjCeWYTbWGcPVCpCw=";

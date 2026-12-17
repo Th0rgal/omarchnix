@@ -85,6 +85,9 @@ const WHITELIST_CLASSES: &[&str] = &[
     "omarchy-shell",
     "missioncenter",
     "io.missioncenter.missioncenter",
+    // Serves native messaging IPC (`~/.cache/com.bitwarden.desktop/s.bw`) to browser
+    // extensions; freezing or CPU-clamping it stalls extension popups on infinite skeletons.
+    "bitwarden",
 ];
 
 /// Heavy browser/Electron classes eligible for Hard Freeze in `power-saver`
@@ -105,7 +108,6 @@ const FREEZE_ELIGIBLE_PATTERNS: &[&str] = &[
     "discord",
     "signal",
     "telegram",
-    "bitwarden",
     "ledger",
     "notion",
     "electron",

@@ -44,10 +44,10 @@ in
         resize-overlay = never
         mouse-hide-while-typing = true
 
-        # Cursor & zsh + SSH terminfo integration
+        # Cursor & auto-detected shell + SSH terminfo integration
         cursor-style = block
         cursor-style-blink = false
-        shell-integration = zsh
+        shell-integration = detect
         shell-integration-features = no-cursor,ssh-env
 
         # Clipboard, tabs, and TUI keybindings

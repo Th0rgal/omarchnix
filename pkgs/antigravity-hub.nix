@@ -49,7 +49,7 @@ if stdenv.hostPlatform.isLinux then
 
       python3 - "${antigravity-hub}/share/antigravity/resources/app.asar" \
         "$out/share/antigravity/resources/app.asar" <<'PY'
-      import hashlib, json, struct, sys
+      import hashlib, json, re, struct, sys
 
       src_path, dst_path = sys.argv[1], sys.argv[2]
       with open(src_path, "rb") as f:
@@ -119,13 +119,25 @@ if stdenv.hostPlatform.isLinux then
           1,
       )
 
-      needle_loading = "(0, loadingOverlay_1.attachLoadingOverlay)(win, foregroundColor, backgroundColor);"
-      assert needle_loading in patched_utils, "expected attachLoadingOverlay in dist/utils.js"
+      # 2.39+ passes an options object and hosts the Hub UI in a WebContentsView
+      # (`hubContents`); older builds pass three args and use `win.webContents`.
+      loading_match = re.search(
+          r"\(0, loadingOverlay_1\.attachLoadingOverlay\)\(win, foregroundColor, backgroundColor(?:, \{[^}]*\})?\);",
+          patched_utils,
+      )
+      assert loading_match, "expected attachLoadingOverlay in dist/utils.js"
+      needle_loading = loading_match.group(0)
+      hub_wc_expr = (
+          "hubContents"
+          if "const hubContents = getHubWebContents(win);" in patched_utils
+          else "win.webContents"
+      )
       patched_utils = patched_utils.replace(
           needle_loading,
           needle_loading + """
+          const hubWc = """ + hub_wc_expr + """;
           let lastLoadedUrl = url;
-          win.webContents.on('did-navigate', (_e, navUrl) => {
+          hubWc.on('did-navigate', (_e, navUrl) => {
               if (navUrl && navUrl.startsWith('https://127.0.0.1:')) {
                   lastLoadedUrl = navUrl;
               }
@@ -135,7 +147,7 @@ if stdenv.hostPlatform.isLinux then
                   return;
               }
               try {
-                  const osPid = win.webContents.getOSProcessId();
+                  const osPid = hubWc.getOSProcessId();
                   if (osPid > 0) {
                       fs.writeFileSync('/proc/' + osPid + '/oom_score_adj', '100\\n');
                   }
@@ -143,12 +155,12 @@ if stdenv.hostPlatform.isLinux then
               catch (_) {
               }
           };
-          win.webContents.on('did-finish-load', lowerRendererOomScore);
+          hubWc.on('did-finish-load', lowerRendererOomScore);
           const installScrollInertia = () => {
               if (process.platform !== 'linux' || win.isDestroyed()) {
                   return;
               }
-              void win.webContents.executeJavaScript(`(() => {
+              void hubWc.executeJavaScript(`(() => {
                   if (window.__omarchnixScrollInertia) return;
                   window.__omarchnixScrollInertia = true;
                   const ring = [];
@@ -237,9 +249,9 @@ if stdenv.hostPlatform.isLinux then
                   window.addEventListener('keydown', stop, { passive: true, capture: true });
               })();`).catch(() => {});
           };
-          win.webContents.on('dom-ready', installScrollInertia);
+          hubWc.on('dom-ready', installScrollInertia);
           let lastRendererRecoveryMs = 0;
-          win.webContents.on('render-process-gone', (_event, details) => {
+          hubWc.on('render-process-gone', (_event, details) => {
               const reason = details && details.reason;
               if (!reason || reason === 'clean-exit' || win.isDestroyed()) {
                   return;
@@ -250,7 +262,7 @@ if stdenv.hostPlatform.isLinux then
               console.warn('[OOM-Guard] Renderer process gone (' + reason + ', exitCode=' + details.exitCode + '); reloading ' + lastLoadedUrl + ' in ' + delayMs + 'ms');
               setTimeout(() => {
                   if (!win.isDestroyed()) {
-                      void win.loadURL(lastLoadedUrl);
+                      void hubWc.loadURL(lastLoadedUrl);
                   }
               }, delayMs);
           });

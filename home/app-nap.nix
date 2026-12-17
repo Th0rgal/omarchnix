@@ -42,6 +42,17 @@ in
   config = lib.mkIf (cfg.enable && aCfg.enable) {
     home.packages = [ appNapPkg ];
 
+    # Ensure systemd enables the cgroup v2 `cpu` controller down through `app.slice`
+    # and `app-graphical.slice` so `cpu.uclamp.max` and `cpu.weight` exist on leaf app scopes.
+    xdg.configFile."systemd/user/app.slice.d/10-app-nap-cpu.conf".text = ''
+      [Slice]
+      CPUAccounting=yes
+    '';
+    xdg.configFile."systemd/user/app-graphical.slice.d/10-app-nap-cpu.conf".text = ''
+      [Slice]
+      CPUAccounting=yes
+    '';
+
     systemd.user.services.omarchnix-app-napd = {
       Unit = {
         Description = "Omarchnix Event-Driven App Nap Daemon (Hyprland + cgroup v2)";

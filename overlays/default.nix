@@ -330,10 +330,44 @@ in
   antigravity-hub =
     if prev ? antigravity-hub then
       final.callPackage ../pkgs/antigravity-hub.nix {
-        inherit (prev) antigravity-hub;
+        # Track upstream ahead of nixpkgs; drop once nixpkgs reaches this version.
+        antigravity-hub = prev.antigravity-hub.overrideAttrs (
+          old:
+          let
+            version = "2.39.0";
+            buildId = "6460267027103744";
+            sources = {
+              x86_64-linux = {
+                platform = "linux-x64";
+                hash = "sha256-DzK2Kp/Gpy9lsz8HluDEqhrhmfemnAWB3sNsXvkphqA=";
+              };
+              aarch64-linux = {
+                platform = "linux-arm";
+                hash = "sha256-6WMWbfBO/MvUUW4I3l+HsM+RfNluwxwGVHBmuGkQ/GI=";
+              };
+            };
+            source = sources.${final.stdenv.hostPlatform.system} or null;
+          in
+          prev.lib.optionalAttrs (source != null) {
+            inherit version;
+            src = final.fetchurl {
+              url = "https://storage.googleapis.com/antigravity-public/antigravity-hub/${version}-${buildId}/${source.platform}/Antigravity.tar.gz";
+              inherit (source) hash;
+            };
+            passthru = old.passthru // {
+              inherit buildId;
+            };
+          }
+        );
       }
     else
       prev.antigravity-hub;
+  # ChatGPT desktop (with Codex): vendored from nixpkgs master pkgs/by-name/ch/chatgpt
+  # (its bundle patches track newer releases); bump with `SOURCE_JSON=pkgs/chatgpt/source.json
+  # pkgs/chatgpt/update.sh`. Drop once the pinned nixpkgs catches up.
+  # `codex = null` keeps the app's bundled Codex (matched to this release) instead of
+  # nixpkgs' older `codex`, whose client version gates which models the server lists.
+  chatgpt = final.callPackage ../pkgs/chatgpt/package.nix { codex = null; };
 }
 // prev.lib.optionalAttrs (prev ? aurora-sep) {
   # nixos-aurora already runs Aurora's SEP contract tests (test_interface.py,

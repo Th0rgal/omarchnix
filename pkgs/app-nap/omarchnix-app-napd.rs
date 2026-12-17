@@ -9,6 +9,11 @@
 //! - On `power-saver`: Hard Freeze (`cgroup.freeze = 1`) for heavy Electron/Chromium scopes hidden
 //!   for >= 30 s (skipping whitelisted apps & scopes with active PipeWire streams), with instant
 //!   <1 ms thaw on workspace switch or window focus.
+//! - Automatically suppresses Hyprland's `misc:enable_anr_dialog` while any cgroup is hard-frozen
+//!   (and restores it once all cgroups are thawed or on daemon exit) so frozen hidden apps never
+//!   trigger false-positive "Application Not Responding" popups.
+//! - Ensures the cgroup v2 `cpu` controller is enabled down through `app.slice` parent slices so
+//!   `cpu.uclamp.max` and `cpu.weight` actually apply on leaf `.scope` cgroups.
 //! - Always thaws & restores every touched cgroup on SIGTERM / SIGINT / exit.
 
 use std::collections::{HashMap, HashSet};
@@ -211,6 +216,36 @@ fn hypr_query(sock_dir: &Path, cmd: &str) -> Option<String> {
     Some(buf)
 }
 
+fn parse_anr_enabled(json: &str) -> Option<bool> {
+    let pos = json.find("\"bool\"")?;
+    let rest = json[pos + "\"bool\"".len()..]
+        .trim_start_matches(|c: char| c.is_ascii_whitespace() || c == ':');
+    if rest.starts_with("true") {
+        Some(true)
+    } else if rest.starts_with("false") {
+        Some(false)
+    } else {
+        None
+    }
+}
+
+fn hypr_anr_enabled(sock_dir: &Path) -> Option<bool> {
+    let resp = hypr_query(sock_dir, "j/getoption misc:enable_anr_dialog")?;
+    parse_anr_enabled(&resp)
+}
+
+fn hypr_set_anr_dialog(sock_dir: &Path, enabled: bool) {
+    let val = if enabled { "true" } else { "false" };
+    // Hyprland >= 0.57 uses Lua `eval hl.config(...)`; fall back to `keyword` for older versions.
+    let lua_cmd = format!("eval hl.config({{ misc = {{ enable_anr_dialog = {val} }} }})");
+    if let Some(resp) = hypr_query(sock_dir, &lua_cmd) {
+        if resp.trim() == "ok" {
+            return;
+        }
+    }
+    let _ = hypr_query(sock_dir, &format!("keyword misc:enable_anr_dialog {val}"));
+}
+
 /// Minimal, allocation-light JSON array scanner for Hyprland `j/monitors` activeWorkspace ids.
 fn parse_visible_workspaces(json: &str) -> HashSet<i64> {
     let mut out = HashSet::new();
@@ -399,7 +434,40 @@ fn write_cgroup(cg: &Path, file: &str, value: &str) {
     let _ = fs::write(cg.join(file), value);
 }
 
-fn apply_state(cg: &Path, state: NapState) {
+/// Ensure the `cpu` controller is enabled in every ancestor slice between `app.slice` and `cg`
+/// so `cpu.weight` and `cpu.uclamp.max` exist on leaf `app-*.scope` cgroups.
+fn ensure_cpu_controller(cg: &Path, uid: u32) {
+    if cg.join("cpu.weight").exists() {
+        return;
+    }
+    let app_slice = PathBuf::from(format!(
+        "/sys/fs/cgroup/user.slice/user-{uid}.slice/user@{uid}.service/app.slice"
+    ));
+    let Ok(rel) = cg.strip_prefix(&app_slice) else {
+        return;
+    };
+    let mut cur = app_slice;
+    let comps: Vec<_> = rel.components().collect();
+    if comps.is_empty() {
+        return;
+    }
+    // Walk `app.slice` and any intermediate slices (e.g. `app-graphical.slice`), excluding `cg` itself.
+    for i in 0..comps.len() {
+        let sc = cur.join("cgroup.subtree_control");
+        let has_cpu = fs::read_to_string(&sc)
+            .map(|s| s.split_whitespace().any(|tok| tok == "cpu"))
+            .unwrap_or(false);
+        if !has_cpu {
+            let _ = fs::write(&sc, "+cpu\n");
+        }
+        cur.push(comps[i]);
+    }
+}
+
+fn apply_state(cg: &Path, uid: u32, state: NapState) {
+    if state != NapState::Active {
+        ensure_cpu_controller(cg, uid);
+    }
     match state {
         NapState::Active => {
             write_cgroup(cg, "cgroup.freeze", "0\n");
@@ -425,6 +493,7 @@ struct AppNapController {
     freeze_delay: Duration,
     hidden_since: HashMap<PathBuf, Instant>,
     states: HashMap<PathBuf, NapState>,
+    anr_suppressed: bool,
 }
 
 impl AppNapController {
@@ -435,16 +504,46 @@ impl AppNapController {
             freeze_delay: Duration::from_secs(freeze_secs),
             hidden_since: HashMap::new(),
             states: HashMap::new(),
+            anr_suppressed: false,
         }
     }
 
-    fn thaw_all(&mut self) {
+    fn has_frozen(&self) -> bool {
+        self.states.values().any(|&s| s == NapState::Frozen)
+    }
+
+    fn suppress_anr_if_needed(&mut self, sock_dir: &Path) {
+        if !self.anr_suppressed && hypr_anr_enabled(sock_dir) == Some(true) {
+            hypr_set_anr_dialog(sock_dir, false);
+            self.anr_suppressed = true;
+        }
+    }
+
+    fn restore_anr_if_needed(&mut self, sock_dir: Option<&Path>) {
+        if self.anr_suppressed {
+            if let Some(dir) = sock_dir {
+                hypr_set_anr_dialog(dir, true);
+            }
+            self.anr_suppressed = false;
+        }
+    }
+
+    fn on_hypr_config_reload(&mut self, sock_dir: &Path) {
+        // A Hyprland config reload resets runtime `keyword` overrides; re-suppress if anything is frozen.
+        self.anr_suppressed = false;
+        if self.has_frozen() {
+            self.suppress_anr_if_needed(sock_dir);
+        }
+    }
+
+    fn thaw_all(&mut self, sock_dir: Option<&Path>) {
         for (cg, st) in self.states.drain() {
             if st != NapState::Active {
-                apply_state(&cg, NapState::Active);
+                apply_state(&cg, self.uid, NapState::Active);
             }
         }
         self.hidden_since.clear();
+        self.restore_anr_if_needed(sock_dir);
     }
 
     /// Reconcile cgroup nap states; returns the exact Duration until the next state transition
@@ -452,7 +551,7 @@ impl AppNapController {
     fn reconcile(&mut self, sock_dir: &Path) -> Option<Duration> {
         let mode = detect_power_mode();
         if mode == PowerMode::Disabled {
-            self.thaw_all();
+            self.thaw_all(Some(sock_dir));
             return None;
         }
 
@@ -483,7 +582,7 @@ impl AppNapController {
             let eligible = cg_eligible.get(&cg).copied().unwrap_or(false);
             if visible || !eligible || !cg.exists() {
                 if self.states.get(&cg).copied() != Some(NapState::Active) {
-                    apply_state(&cg, NapState::Active);
+                    apply_state(&cg, self.uid, NapState::Active);
                 }
                 self.states.remove(&cg);
                 self.hidden_since.remove(&cg);
@@ -520,7 +619,7 @@ impl AppNapController {
                 });
                 // Ensure we downgrade Frozen -> SoftNapped immediately if user switched profile
                 if mode == PowerMode::SoftNap && self.states.get(cg).copied() == Some(NapState::Frozen) {
-                    apply_state(cg, NapState::SoftNapped);
+                    apply_state(cg, self.uid, NapState::SoftNapped);
                     self.states.insert(cg.clone(), NapState::SoftNapped);
                 }
                 continue;
@@ -535,15 +634,22 @@ impl AppNapController {
                 let audio_pids = audio_pids_cache.get_or_insert_with(active_audio_pids);
                 if cgroup_contains_any_pid(cg, audio_pids) {
                     if self.states.get(cg).copied() != Some(NapState::SoftNapped) {
-                        apply_state(cg, NapState::SoftNapped);
+                        apply_state(cg, self.uid, NapState::SoftNapped);
                         self.states.insert(cg.clone(), NapState::SoftNapped);
                     }
                     continue;
                 }
+                // Suppress Hyprland's ANR dialog before freezing so missed Wayland pings don't
+                // trigger false-positive "Application Not Responding" popups.
+                self.suppress_anr_if_needed(sock_dir);
             }
 
-            apply_state(cg, desired_idle);
+            apply_state(cg, self.uid, desired_idle);
             self.states.insert(cg.clone(), desired_idle);
+        }
+
+        if !self.has_frozen() {
+            self.restore_anr_if_needed(Some(sock_dir));
         }
 
         next_wakeup
@@ -561,6 +667,7 @@ fn is_relevant_hypr_event(line: &str) -> bool {
         || line.starts_with("movewindow>>")
         || line.starts_with("movewindowv2>>")
         || line.starts_with("activespecial>>")
+        || line.starts_with("configreloaded>>")
 }
 
 fn main() {
@@ -581,6 +688,7 @@ fn main() {
         .unwrap_or(30);
 
     let mut ctrl = AppNapController::new(uid, soft_secs, freeze_secs);
+    let mut last_sock_dir: Option<PathBuf> = None;
 
     while !STOP_FLAG.load(Ordering::SeqCst) {
         let Some(sock_dir) = hypr_socket_dir() else {
@@ -591,6 +699,7 @@ fn main() {
             std::thread::sleep(Duration::from_secs(3));
             continue;
         };
+        last_sock_dir = Some(sock_dir.clone());
 
         let mut next_timeout = ctrl.reconcile(&sock_dir);
         let mut reader = BufReader::new(ev_stream);
@@ -605,6 +714,9 @@ fn main() {
             match reader.read_line(&mut line) {
                 Ok(0) => break, // Hyprland closed socket
                 Ok(_) => {
+                    if line.starts_with("configreloaded>>") {
+                        ctrl.on_hypr_config_reload(&sock_dir);
+                    }
                     if is_relevant_hypr_event(&line) {
                         next_timeout = ctrl.reconcile(&sock_dir);
                     }
@@ -621,7 +733,7 @@ fn main() {
         }
     }
 
-    ctrl.thaw_all();
+    ctrl.thaw_all(last_sock_dir.as_deref());
 }
 
 #[cfg(test)]
@@ -666,5 +778,19 @@ mod tests {
         assert!(is_freeze_eligible("claude-desktop"));
         assert!(is_freeze_eligible("vesktop"));
         assert!(is_freeze_eligible("Cursor"));
+    }
+
+    #[test]
+    fn parses_anr_option_and_config_reload_event() {
+        assert_eq!(
+            parse_anr_enabled(r#"{"option": "misc:enable_anr_dialog", "bool": true, "set": false }"#),
+            Some(true)
+        );
+        assert_eq!(
+            parse_anr_enabled(r#"{"option":"misc:enable_anr_dialog","bool":false,"set":true}"#),
+            Some(false)
+        );
+        assert_eq!(parse_anr_enabled(r#"{"option":"misc:enable_anr_dialog"}"#), None);
+        assert!(is_relevant_hypr_event("configreloaded>>\n"));
     }
 }

@@ -691,6 +691,7 @@ in
           "QT_QPA_PLATFORMTHEME=xdgdesktopportal"
         ];
         ExecStart = "${omarchyShellPkg}/bin/omarchy-launch-shell";
+        OOMScoreAdjust = -500;
         Restart = "on-failure";
         RestartSec = 1;
       };

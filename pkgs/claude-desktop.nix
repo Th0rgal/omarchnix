@@ -60,7 +60,7 @@
 }:
 let
   pname = "claude-desktop";
-  version = "5.1231.2";
+  version = "19.9903.1";
 
   fwPrefix = if stdenvNoCC.hostPlatform.isAarch64 then "AAVMF" else "OVMF";
   ovmfCode = "${OVMF.fd}/FV/${fwPrefix}_CODE.fd";
@@ -69,11 +69,11 @@ let
   srcs = {
     x86_64-linux = fetchurl {
       url = "https://downloads.claude.ai/claude-desktop/apt/stable/pool/main/c/claude-desktop/claude-desktop_${version}_amd64.deb";
-      hash = "sha256-600Wya/wppY2bYhyj3T6VRNr58/ePB/jWvQGK0WVW28=";
+      hash = "sha256-i2Fb7nNWBjZIq8yvjoITv9C+oJX1f7JUFdCrIHozOuM=";
     };
     aarch64-linux = fetchurl {
       url = "https://downloads.claude.ai/claude-desktop/apt/stable/pool/main/c/claude-desktop/claude-desktop_${version}_arm64.deb";
-      hash = "sha256-16AUTmlGl15sXzOkjbCMvgi8zaBL2xnPIlSqaQvOJcE=";
+      hash = "sha256-e/auSQwSL0HR7lp699TANeh8RO6+NGuquOGbwhUxlMA=";
     };
   };
 
@@ -218,8 +218,9 @@ let
 
       # Allow OAuth callback delivery when the main view is at `/` or cold-started.
       patched, n1 = re.subn(
-          r'new Set\(\["/login","/gift/redeem"\]\)',
-          'new Set(["/login","/gift/redeem","/",""])',
+          # 5.x: ["/login","/gift/redeem"]; 19.x: ["/login"].
+          r'new Set\(\["/login"((?:,"[^"]*")*)\]\)',
+          r'new Set(["/login"\1,"/",""])',
           patched,
           count=1,
       )

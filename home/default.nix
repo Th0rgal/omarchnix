@@ -453,6 +453,7 @@ in
   imports = [
     ./hyprland.nix
     ./app-nap.nix
+    ./reaper.nix
     ./waybar.nix
     ./omarchy-shell.nix
     ./macos.nix

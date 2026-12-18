@@ -151,6 +151,7 @@
       };
 
       nixosModules = {
+        leanciBuilder = ./modules/leanci-builder.nix;
         omarchnix = omarchnixModule;
         default = self.nixosModules.omarchnix;
       };

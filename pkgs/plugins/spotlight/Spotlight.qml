@@ -149,6 +149,7 @@ Item {
 
   function iconScanCommand() {
     return [
+      '(',
       'dirs="$HOME/.icons $HOME/.local/share/icons /run/current-system/sw/share/icons /etc/profiles/per-user/$USER/share/icons";',
       'pixmaps="/run/current-system/sw/share/pixmaps /etc/profiles/per-user/$USER/share/pixmaps /usr/share/pixmaps";',
       'IFS=":"; for d in ${XDG_DATA_DIRS:-}; do [ -n "$d" ] && dirs="$dirs $d/icons" && pixmaps="$pixmaps $d/pixmaps"; done; unset IFS;',
@@ -157,7 +158,8 @@ Item {
       'done;',
       'for p in $pixmaps; do',
       '  [ -d "$p" ] && find -L "$p" -maxdepth 1 \\( -name "*.svg" -o -name "*.png" \\) 2>/dev/null;',
-      'done'
+      'done',
+      ') | while IFS= read -r f; do [ -n "$f" ] || continue; r=$(readlink -f "$f" 2>/dev/null || printf "%s" "$f"); printf "%s\\t%s\\n" "$f" "$r"; done'
     ].join(' ')
   }
 
@@ -173,8 +175,12 @@ Item {
     return 64
   }
 
-  function indexIconLine(line) {
-    var p = String(line || "").trim()
+  function indexIconLine(rawLine) {
+    var line = String(rawLine || "").trim()
+    if (!line) return
+    var tab = line.indexOf("\t")
+    var p = tab >= 0 ? line.slice(0, tab) : line
+    var realPath = tab >= 0 ? line.slice(tab + 1) : p
     if (!p) return
     var slash = p.lastIndexOf("/")
     var file = slash >= 0 ? p.slice(slash + 1) : p
@@ -185,7 +191,7 @@ Item {
     var prev = root.pendingIconScore[name] || 0
     if (sc > prev) {
       root.pendingIconScore[name] = sc
-      root.pendingIconIndex[name] = p
+      root.pendingIconIndex[name] = realPath || p
     }
   }
 
@@ -442,26 +448,10 @@ Item {
     }
   }
 
-  property string lastDesktopIdsKey: ""
-
-  function desktopIdsKey() {
-    var vals = DesktopEntries.applications.values || []
-    var ids = []
-    for (var i = 0; i < vals.length; i++) {
-      if (vals[i] && vals[i].id) ids.push(String(vals[i].id))
-    }
-    ids.sort()
-    return ids.join("\n")
-  }
-
   Timer {
     id: iconScanDebounce
     interval: 1500
     onTriggered: {
-      var key = root.desktopIdsKey()
-      if (!key) return
-      if (key === root.lastDesktopIdsKey && Object.keys(root.iconIndex).length > 0) return
-      root.lastDesktopIdsKey = key
       if (!iconScanProc.running) iconScanProc.running = true
     }
   }

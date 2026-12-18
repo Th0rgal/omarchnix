@@ -141,6 +141,12 @@ jobs:
       - uses: DeterminateSystems/magic-nix-cache-action@v15
         if: runner.environment != 'self-hosted'
       - name: Evaluate all hosts
+        env:
+          NIX_CONFIG: |
+            experimental-features = nix-command flakes
+            access-tokens = github.com=${{ secrets.GITHUB_TOKEN }}
+            extra-substituters = ${{ vars.NIX_EXTRA_SUBSTITUTER }}
+            extra-trusted-public-keys = ${{ vars.NIX_EXTRA_PUBLIC_KEY }}
         run: |
           for host in ${{ matrix.hosts }}; do
             nix eval ".#nixosConfigurations.$host.config.system.build.toplevel.drvPath" --raw
@@ -167,6 +173,10 @@ jobs:
       - uses: actions/checkout@v4
       - uses: cachix/install-nix-action@v31
       - name: Check formatting
+        env:
+          NIX_CONFIG: |
+            experimental-features = nix-command flakes
+            access-tokens = github.com=${{ secrets.GITHUB_TOKEN }}
         run: |
           nix fmt
           git diff --exit-code
@@ -437,12 +447,14 @@ jobs:
           path: /tmp/esp-verify.log
       - name: Prepare and build Asahi kernel
         run: |
-          nix build .#installer-bootstrap.config.system.build.kernel.src -j1 -L -o kernel-src
-          nix build .#installer-bootstrap.config.system.build.kernel.configfile -j1 -L
-          nix build .#installer-bootstrap.config.system.build.kernel -j1 -L -o kernel
-          KERNEL_SRC=$(readlink -f kernel-src)
-          rm -f kernel-src
-          nix-store --delete "$KERNEL_SRC" || true
+          if ! nix build .#installer-bootstrap.config.system.build.kernel --max-jobs 0 -L -o kernel; then
+            nix build .#installer-bootstrap.config.system.build.kernel.src -j1 -L -o kernel-src
+            nix build .#installer-bootstrap.config.system.build.kernel.configfile -j1 -L
+            nix build .#installer-bootstrap.config.system.build.kernel -j1 -L -o kernel
+            KERNEL_SRC=$(readlink -f kernel-src)
+            rm -f kernel-src
+            nix-store --delete "$KERNEL_SRC" || true
+          fi
       - name: Build installer ISO
         run: nix build .#installer-bootstrap -j2 -L --out-link iso
       - name: Push ARM64 closures to OVH GRA Nix cache

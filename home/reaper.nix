@@ -61,7 +61,7 @@ in
 
     quickshellMaxAnonMb = lib.mkOption {
       type = lib.types.ints.unsigned;
-      default = 300;
+      default = 750;
       description = "Restart `omarchy-shell.service` if `Pss_Anon + SwapPss` exceeds this MiB threshold for 3 consecutive ticks (`0` disables).";
     };
 

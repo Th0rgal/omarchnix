@@ -48,7 +48,7 @@ def load_config() -> dict:
         "intervalSeconds": 30,
         "clipboardMaxFiles": 40,
         "clipboardMaxMb": 50,
-        "quickshellMaxAnonMb": 300,
+        "quickshellMaxAnonMb": 750,
         "quickshellCooldownSeconds": 1800,
         "reapSpeechDispatcherZombies": True,
         "apps": [

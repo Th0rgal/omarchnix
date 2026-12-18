@@ -1,9 +1,6 @@
-# Both destinations must accept arm64 with a restricted builder key and
-# present a host certificate for nix.lean.ci signed by the configured CA.
 {
   config,
   lib,
-  pkgs,
   ...
 }:
 let
@@ -19,7 +16,7 @@ in
     };
     hostCA = mkOption {
       type = types.strMatching "ssh-ed25519 [A-Za-z0-9+/=]+";
-      description = "Verified host CA public key shared by the gateway and Spark.";
+      description = "Verified host CA public key for the gateway.";
     };
     cacheKey = mkOption {
       type = types.nullOr (types.strMatching "leanci-nix-cache-1:[A-Za-z0-9+/]{43}=");
@@ -31,7 +28,7 @@ in
   config = lib.mkMerge [
     (lib.mkIf (cfg.cacheKey != null) {
       nix.settings = {
-        extra-substituters = [ "https://cas.lean.ci/nix" ];
+        extra-substituters = [ "https://nix.lean.ci" ];
         extra-trusted-public-keys = [ cfg.cacheKey ];
       };
     })
@@ -46,12 +43,13 @@ in
         distributedBuilds = true;
         buildMachines = [
           {
-            hostName = "nix.lean.ci";
+            hostName = "build.nix.lean.ci";
             systems = [ "aarch64-linux" ];
             protocol = "ssh-ng";
             sshUser = "arm64";
             sshKey = cfg.identityFile;
             maxJobs = 1;
+            speedFactor = 16;
             supportedFeatures = [ "big-parallel" ];
           }
         ];
@@ -60,11 +58,11 @@ in
           fallback = true;
         };
       };
-      environment.etc."ssh/leanci-host-ca".text = "@cert-authority nix.lean.ci ${cfg.hostCA}\n";
+      environment.etc."ssh/leanci-host-ca".text = "@cert-authority build.nix.lean.ci ${cfg.hostCA}\n";
       programs.ssh.extraConfig = lib.mkBefore ''
-        Host nix.lean.ci
-          Port 2223
-          HostKeyAlias nix.lean.ci
+        Host build.nix.lean.ci
+          Port 22
+          HostKeyAlias build.nix.lean.ci
           HostKeyAlgorithms ssh-ed25519-cert-v01@openssh.com
           StrictHostKeyChecking yes
           UserKnownHostsFile /dev/null
@@ -72,8 +70,6 @@ in
           IdentitiesOnly yes
           BatchMode yes
           ConnectTimeout 3
-          ProxyUseFdpass yes
-          ProxyCommand ${pkgs.python3}/bin/python3 -I -S ${../scripts/leanci-or-spark-proxy.py}
         Host *
       '';
     })

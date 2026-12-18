@@ -144,16 +144,19 @@ let
     gtk4
   ];
 
+  # Give extension workers a priority vote while serving UI requests.
+  # Keep a single enable-features argument in both video configurations.
+  browserFeatures = "ExtensionServiceWorkerVoter,TouchpadOverscrollHistoryNavigation,OverlayScrollbar,IntensiveWakeUpThrottling,ThrottleUnimportantFrameTimers";
   videoFlags =
     if hardwareVideoDecode then
       [
         "--enable-zero-copy"
-        "--enable-features=AcceleratedVideoDecodeLinuxGL,AcceleratedVideoEncoder,TouchpadOverscrollHistoryNavigation,OverlayScrollbar,IntensiveWakeUpThrottling,ThrottleUnimportantFrameTimers"
+        "--enable-features=AcceleratedVideoDecodeLinuxGL,AcceleratedVideoEncoder,${browserFeatures}"
       ]
     else
       [
         "--disable-accelerated-video-decode"
-        "--enable-features=TouchpadOverscrollHistoryNavigation,OverlayScrollbar,IntensiveWakeUpThrottling,ThrottleUnimportantFrameTimers"
+        "--enable-features=${browserFeatures}"
       ];
 
   widevineBootstrap = lib.optionalString (widevineCdm != null) ''

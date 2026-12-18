@@ -447,12 +447,14 @@ jobs:
           path: /tmp/esp-verify.log
       - name: Prepare and build Asahi kernel
         run: |
-          nix build .#installer-bootstrap.config.system.build.kernel.src -j1 -L -o kernel-src
-          nix build .#installer-bootstrap.config.system.build.kernel.configfile -j1 -L
-          nix build .#installer-bootstrap.config.system.build.kernel -j1 -L -o kernel
-          KERNEL_SRC=$(readlink -f kernel-src)
-          rm -f kernel-src
-          nix-store --delete "$KERNEL_SRC" || true
+          if ! nix build .#installer-bootstrap.config.system.build.kernel --max-jobs 0 -L -o kernel; then
+            nix build .#installer-bootstrap.config.system.build.kernel.src -j1 -L -o kernel-src
+            nix build .#installer-bootstrap.config.system.build.kernel.configfile -j1 -L
+            nix build .#installer-bootstrap.config.system.build.kernel -j1 -L -o kernel
+            KERNEL_SRC=$(readlink -f kernel-src)
+            rm -f kernel-src
+            nix-store --delete "$KERNEL_SRC" || true
+          fi
       - name: Build installer ISO
         run: nix build .#installer-bootstrap -j2 -L --out-link iso
       - name: Push ARM64 closures to OVH GRA Nix cache

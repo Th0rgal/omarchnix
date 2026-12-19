@@ -181,10 +181,8 @@ in
   };
   orb-desktop =
     let
-      upstream = inputs.orb.packages.${final.stdenv.hostPlatform.system}.orb-desktop.override {
-        inherit (final) turbo-lean;
-        orb-desktop-bins = null;
-      };
+      # Keep Orb's compiler and desktop binaries together across Lean upgrades.
+      upstream = inputs.orb.packages.${final.stdenv.hostPlatform.system}.orb-desktop;
       orbSigner =
         final.runCommand "orb-signer"
           {

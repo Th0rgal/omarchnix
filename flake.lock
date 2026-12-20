@@ -120,17 +120,17 @@
         "nixpkgs-wpe": "nixpkgs-wpe_2"
       },
       "locked": {
-        "lastModified": 1797509704,
-        "narHash": "sha256-J1/oZKqJTpndxgUREAr3IBf+Nh/XBx8J5PCUodA60QI=",
+        "lastModified": 1797723930,
+        "narHash": "sha256-JuMxg2Bp8DLgILpjmu5zI886bEqEcOqrU3SkGsaBs+U=",
         "owner": "Th0rgal",
         "repo": "lean-ui",
-        "rev": "54a8903e30ffbd7f9ba784cc4ce16b589d00aa05",
+        "rev": "781983149056f79fbe9303cf4623ee6210fde4f4",
         "type": "github"
       },
       "original": {
         "owner": "Th0rgal",
         "repo": "lean-ui",
-        "rev": "54a8903e30ffbd7f9ba784cc4ce16b589d00aa05",
+        "rev": "781983149056f79fbe9303cf4623ee6210fde4f4",
         "type": "github"
       }
     },
@@ -425,11 +425,11 @@
         ]
       },
       "locked": {
-        "lastModified": 1797522798,
-        "narHash": "sha256-jcGciiV9M5Nbdu26fpA5CX6axyYTuvmuZC2gmqjBNII=",
+        "lastModified": 1797725120,
+        "narHash": "sha256-RDxZo7rluFUCZcQbw0Hyff7pun26LIMP2cp9zwEyyO4=",
         "owner": "Th0rgal",
         "repo": "scribe",
-        "rev": "2ead447e7632854b3ed527cd3fcf18120a3ee6a9",
+        "rev": "e7db5594eb28ad26f5831566355f844be4d0b91b",
         "type": "github"
       },
       "original": {

@@ -12,14 +12,14 @@
   zstd,
 }:
 let
-  version = "0.1.0-ba1b134";
+  version = "0.1.0-efbe2ab";
 
   # Pinned to Th0rgal/lean-infer origin/main (git ls-remote refs/heads/main).
   src = fetchFromGitHub {
     owner = "Th0rgal";
     repo = "lean-infer";
-    rev = "ba1b13472b337bbaf3db5b03054f7e770d4c5d59";
-    hash = "sha256-XvwJqj1iNl4MdTyYRxjepb4mW/9OyKCck8iEwTxlf0o=";
+    rev = "efbe2ab9b1c786a3a2f7f5a42ca8e6d37cbe2103";
+    hash = "sha256-ZrCdjVytFxeyIIbLWblW3s4UXnns1DxeKOF7h++2KNk=";
   };
 
   # Require revs from lakefile.lean / lake-manifest.json at that commit
@@ -38,17 +38,17 @@ let
     hash = "sha256-j0j+/X8Du3LZmPdJQxxoTjPFxZWva+zdQ5B2WNHy1Ns=";
   };
 
-  # wt/w2-spec/lean-toolchain and lean-infer lean-toolchain: leanprover/lean4:v4.36.0
-  leanVersion = "4.36.0";
+  # lean-infer lean-toolchain: leanprover/lean4:v4.37.1
+  leanVersion = "4.37.1";
   leanArchiveSpec =
     {
       x86_64-linux = {
         artifact = "lean-${leanVersion}-linux.tar.zst";
-        sha256 = "2b7ab1ed8b92d2e6abfaf41344823b510064dbc9c0260cac73eb496ab2dea6eb";
+        sha256 = "dd354d8f12414de3ca9c53290c70c38f4272bd6d6c9b659da24fd3438873bea1";
       };
       aarch64-linux = {
         artifact = "lean-${leanVersion}-linux_aarch64.tar.zst";
-        sha256 = "35471998152191ef809418ce5bf61f8fc5f209e5e3be05b48bdc4949fdb3e726";
+        sha256 = "58a922df91f3ffb084639f0cacc2cf370716c520a41d26c2a4da7e22fc31078f";
       };
     }
     .${stdenv.hostPlatform.system}

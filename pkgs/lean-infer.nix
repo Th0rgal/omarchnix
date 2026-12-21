@@ -12,14 +12,14 @@
   zstd,
 }:
 let
-  version = "0.1.0-bd6c01b";
+  version = "0.1.0-d57c4b0";
 
-  # Pinned to lfglabs-dev/lean-infer origin/main (Plan B + Razr CDSP Method 4 VTCM & M-threshold fixes).
+  # Pinned to lfglabs-dev/lean-infer origin/main (io_uring + LFU + Adreno 830 Vulkan + 4-row HVX CDSP).
   src = fetchFromGitHub {
     owner = "lfglabs-dev";
     repo = "lean-infer";
-    rev = "bd6c01bdddea983219ab6854ae8cb82ef5d6cc27";
-    hash = "sha256-n4AR6FREhweysRIk6DmZLQMcyME+col7R3J4CH1L7k4=";
+    rev = "d57c4b0596c4cea8ddd1f5fb326be4a7faecc03c";
+    hash = "sha256-U+dGLC2OufPh4pOcDA5FgmLs3GjtQEucchd8Jns/X9I=";
   };
 
   # Require revs from lakefile.lean / lake-manifest.json at that commit

@@ -154,7 +154,8 @@ in
           "/dev/dma_heap/system-uncached rw"
           "/dev/dma_heap/qcom,system rw"
           "/dev/dma_heap/qcom,system-uncached rw"
-        ] ++ lib.optionals cfg.vulkanPassthrough [
+        ]
+        ++ lib.optionals cfg.vulkanPassthrough [
           "char-kgsl* rw"
           "/dev/kgsl-3d0 rw"
           "char-drm rw"

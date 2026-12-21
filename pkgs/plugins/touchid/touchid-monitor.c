@@ -625,7 +625,11 @@ static gboolean on_term_signal(gpointer user_data) {
     return G_SOURCE_REMOVE;
 }
 
-int main(void) {
+int main(int argc, char **argv) {
+    if (argc > 1 && (strcmp(argv[1], "--version") == 0 || strcmp(argv[1], "-V") == 0)) {
+        puts("omarchnix-touchid-monitor 0.1.0");
+        return 0;
+    }
     prctl(PR_SET_PDEATHSIG, SIGTERM);
     if (getppid() == 1) return 0;
     signal(SIGPIPE, SIG_IGN);

@@ -7,6 +7,7 @@ pkgs.runCommandCC "omarchnix-app-napd"
     nativeBuildInputs = [ pkgs.rustc ];
     meta = {
       description = "Event-driven Linux App Nap daemon for Hyprland + systemd cgroup v2";
+      license = lib.licenses.mit;
       mainProgram = "omarchnix-app-napd";
       platforms = lib.platforms.linux;
     };

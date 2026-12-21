@@ -52,6 +52,7 @@ stdenvNoCC.mkDerivation {
 
   meta = {
     description = "Bidirectional sync and control bridge between Omarchy's agents bar plugin and Orb Core / Orb Desktop";
+    license = lib.licenses.mit;
     mainProgram = "omarchy-orb-agent";
     platforms = lib.platforms.linux;
   };

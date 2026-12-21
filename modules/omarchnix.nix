@@ -44,6 +44,7 @@ in
     ./secrets.nix
     ./sharing.nix
     ./lean-mesh-client.nix
+    ./leanci-builder.nix
     ./mac-tether.nix
   ];
 

@@ -27,12 +27,14 @@
   programs.zsh.enable = true;
 
   nix.settings = {
-    # nixos-apple-silicon + OVH GRA Nix cache — skips multi-hour kernel and WPE WebKit builds.
+    # nixos-apple-silicon + OVH GRA + lean.ci public ARM64 Nix cache.
     substituters = [
+      "https://nix.lean.ci"
       "https://nixos-apple-silicon.cachix.org"
       "https://omarchnix-nix-cache-gra.s3.gra.io.cloud.ovh.net"
     ];
     trusted-public-keys = [
+      "leanci-nix-cache-1:unRQ3lEgZ1yNY/AkuLHIY+pRi1pRTnrV9us8PF+N9YQ="
       "nixos-apple-silicon.cachix.org-1:8psDu5SA5dAD7qA0zMy5UT292TxeEPzIz8VVEr2Js20="
       "omarchnix-nix-cache-1:M8fGRfL4iXCG5onJ3hXe9c3/snMFHYOKSVCp/2cM7Fg="
     ];

@@ -6,6 +6,7 @@ pkgs.runCommand "omarchnix-reaper"
   {
     meta = {
       description = "Hyprland-aware ghost-app reaper, clipboard-images LRU pruner, and Quickshell memory watchdog";
+      license = lib.licenses.mit;
       mainProgram = "omarchnix-reaper";
       platforms = lib.platforms.linux;
     };

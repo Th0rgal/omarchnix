@@ -671,6 +671,11 @@ fn is_relevant_hypr_event(line: &str) -> bool {
 }
 
 fn main() {
+    if env::args().skip(1).any(|a| a == "--version" || a == "-V") {
+        println!("omarchnix-app-napd 0.1.0 ({})", env::consts::ARCH);
+        return;
+    }
+
     unsafe {
         signal(SIGTERM, on_stop as *const () as usize);
         signal(SIGINT, on_stop as *const () as usize);

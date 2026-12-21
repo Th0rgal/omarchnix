@@ -20,8 +20,8 @@ in
     };
     cacheKey = mkOption {
       type = types.nullOr (types.strMatching "leanci-nix-cache-1:[A-Za-z0-9+/]{43}=");
-      default = null;
-      description = "Verified controller cache signing public key.";
+      default = "leanci-nix-cache-1:unRQ3lEgZ1yNY/AkuLHIY+pRi1pRTnrV9us8PF+N9YQ=";
+      description = "Verified controller cache signing public key (set null to disable https://nix.lean.ci).";
     };
   };
 

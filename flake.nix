@@ -221,6 +221,13 @@
         };
       };
 
+      publicCachePackages = forAllSystems (
+        system:
+        import ./nix/public-cache/packages.nix {
+          inherit nixpkgs system;
+        }
+      );
+
       packages = forAllSystems (
         system:
         let

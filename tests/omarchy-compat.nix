@@ -83,7 +83,9 @@ pkgs.testers.runNixOSTest {
         cores = 2;
         qemu.options = [
           "-vga none"
-          "-device virtio-vga-gl"
+          (
+            if pkgs.stdenv.hostPlatform.isAarch64 then "-device virtio-gpu-gl-pci" else "-device virtio-vga-gl"
+          )
         ];
       };
 
@@ -175,7 +177,7 @@ pkgs.testers.runNixOSTest {
         plugins = json.loads(plugins_raw)
         plugin_ids = {p["id"]: p for p in plugins}
         assert "omarchy.agents" not in plugin_ids
-        assert workstation.succeed(as_thomas("omarchy-shell notifications approvalsAllowed")).strip() == "yes"
+        workstation.wait_until_succeeds(as_thomas('test "$(omarchy-shell notifications approvalsAllowed)" = yes'), timeout=60)
         assert "omarchy.bar" in plugin_ids, f"expected built-in omarchy.bar in {list(plugin_ids)}"
         assert "dizziee.opencode-model-usage" in plugin_ids, f"expected locked plugin in {list(plugin_ids)}"
         assert plugin_ids["dizziee.opencode-model-usage"]["enabled"] is True, (

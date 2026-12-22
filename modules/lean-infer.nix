@@ -17,6 +17,11 @@ in
       supplementaryGroups to the groups owning those nodes on the device
     '';
 
+    vulkanPassthrough = lib.mkEnableOption ''
+      Vulkan 1.1 compute acceleration (e.g. Adreno 830 Turnip KGSL /dev/kgsl-3d0
+      or DRM render nodes) for large dense projections such as lm_head.
+    '';
+
     package = lib.mkPackageOption pkgs "lean-infer" { };
 
     host = lib.mkOption {
@@ -95,6 +100,10 @@ in
           LINFER_CDSP_BIONIC = "${cfg.package}/libexec/linfer-cdsp-bionic";
           ADSP_LIBRARY_PATH = "${cfg.package}/lib/linfer;/vendor/dsp/cdsp;/vendor/lib/rfsa/adsp;/vendor/dsp";
         }
+        // lib.optionalAttrs cfg.vulkanPassthrough {
+          LINFER_VULKAN = "1";
+          LD_LIBRARY_PATH = lib.makeLibraryPath [ pkgs.vulkan-loader ];
+        }
         // cfg.environment;
       serviceConfig = {
         ExecStart = lib.escapeShellArgs (
@@ -145,6 +154,12 @@ in
           "/dev/dma_heap/system-uncached rw"
           "/dev/dma_heap/qcom,system rw"
           "/dev/dma_heap/qcom,system-uncached rw"
+        ]
+        ++ lib.optionals cfg.vulkanPassthrough [
+          "char-kgsl* rw"
+          "/dev/kgsl-3d0 rw"
+          "char-drm rw"
+          "/dev/dri/renderD128 rw"
         ];
       }
       // lib.optionalAttrs (cfg.supplementaryGroups != [ ]) {

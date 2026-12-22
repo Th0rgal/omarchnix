@@ -180,6 +180,7 @@ in
 assert m2airConfig.omarchnix.hardware.m2air.touchId.enable == false;
 assert m2airAuroraConfig.omarchnix.hardware.m2air.touchId.enable == true;
 assert m2airAuroraConfig.omarchnix.hardware.m2air.touchId.fido.enable == true;
+assert m2airAuroraConfig.systemd.services.aurora-fido.serviceConfig ? ExecCondition;
 assert m2airAuroraConfig.omarchnix.hardware.m2air.ane.enable == true;
 assert m2airAuroraConfig.users.groups ? accel;
 assert m2airAuroraConfig.systemd.services ? aurora-ane-firmware;
@@ -187,8 +188,9 @@ assert m2airAuroraConfig.zramSwap.memoryPercent == 100;
 assert builtins.elem "cpuidle.governor=teo" m2airAuroraConfig.boot.kernelParams;
 assert m2airAuroraConfig.boot.initrd.luks.devices.cryptroot.bypassWorkqueues == true;
 assert m2airAuroraConfig.boot.kernelPackages.kernel.version == "7.3.0";
+assert builtins.elem "user4k=on" m2airAuroraConfig.boot.kernelParams;
 assert (m2airAuroraConfig.boot.kernelPackages.kernel.auroraCtxrExecmem or false) == true;
-assert builtins.elem "https://aurorasilicon.org/nixos-aurora/cache"
+assert builtins.elem "https://pkgs.aurorasilicon.org/nixos-aurora/cache"
   m2airAuroraConfig.nix.settings.substituters;
 assert builtins.elem "apple_sep" m2airAuroraConfig.boot.blacklistedKernelModules;
 assert m2airAuroraConfig.boot.initrd.includeDefaultModules == false;
@@ -207,12 +209,24 @@ assert
   && builtins.elem "sysinit.target" rtFwUnit.wantedBy
   && builtins.elem "systemd-udev-trigger.service" rtFwUnit.before
   && builtins.elem "udevd" fwAct.deps;
-assert m2airAuroraConfig.systemd.services ? aurora-speaker-tuning-setup;
+# Upstream now ships the board gate as ExecCondition inside the units.
+assert m2airAuroraConfig.systemd.services ? aurora-speaker-upgrade;
 assert m2airAuroraConfig.systemd.services ? speakerguardd-v2;
+assert m2airAuroraConfig.systemd.services ? speakerguardd-v2-provision;
+assert m2airAuroraConfig.systemd.services ? speakerguardd-v2-selfcheck;
+assert !m2airAuroraConfig.systemd.services.speakersafetyd.enable;
+assert m2airAuroraConfig.aurora.hardware.audio.enable;
+assert builtins.elem inputs.nixos-aurora.packages.aarch64-linux.speakerguardd-v2
+  m2airAuroraConfig.services.pipewire.extraLv2Packages;
+assert lib.any (
+  p: p.noSpeakerGraphs or false
+) m2airAuroraConfig.services.pipewire.wireplumber.configPackages;
 assert
-  (m2airAuroraConfig.systemd.services.speakerguardd-v2-provision.environment.SGV2_GATE or "") != "";
-assert m2airAuroraConfig.services.pipewire.extraLv2Packages != [ ];
-assert m2airAuroraConfig.services.pipewire.wireplumber.extraLv2Packages != [ ];
+  m2airAuroraConfig.boot.kernelPackages.kernel.outPath
+  == inputs.nixos-aurora.packages.aarch64-linux.kernel.outPath;
+assert
+  m2airAuroraConfig.hardware.graphics.package.outPath
+  == inputs.nixos-aurora.packages.aarch64-linux.mesa.outPath;
 assert builtins.elem "uhid" m2airAuroraConfig.boot.kernelModules;
 assert m2airAuroraConfig.system.build ? auroraStage2;
 assert fingerprintSufficientBeforeUnix m2airAuroraConfig "sudo";
@@ -307,6 +321,14 @@ testPkgs.testers.runNixOSTest {
         assert "require_password_after_boot = yes" in conf, f"unexpected touchid.conf: {conf!r}"
         modprobe_cfg = sepvm.succeed("cat /etc/modprobe.d/aurora-sep-defaults.conf")
         assert "options apple_sep xart_writes=1 provision_keybag=1" in modprobe_cfg
+
+    with subtest("Matching VM kernel does not suppress FIDO startup even without SEP hardware"):
+        sepvm.succeed("test ! -c /dev/sep-key")
+        guard = sepvm.succeed("systemctl cat aurora-fido | sed -n 's/^ExecCondition=//p'").strip()
+        assert guard.startswith("/nix/store/") and guard.endswith("-aurora-fido-kernel-check")
+        sepvm.succeed(guard)
+        sepvm.succeed(f"sed 's|^running=.*|running=older-kernel|' {guard} >/tmp/older-kernel")
+        sepvm.succeed("bash /tmp/older-kernel; test $? = 1")
 
     with subtest("61-omarchnix-iboot-isc.rules creates /dev/disk/by-partlabel/iBootSystemContainer even with empty GPT label"):
         sepvm.succeed(

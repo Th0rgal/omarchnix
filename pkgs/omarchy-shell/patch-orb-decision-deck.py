@@ -594,8 +594,8 @@ def patch_bar_indicators(out: pathlib.Path) -> None:
     widgets_ind = out / "shell" / "plugins" / "bar" / "widgets" / "Indicators.qml"
     if widgets_ind.is_file():
         src = widgets_ind.read_text(encoding="utf-8")
-        old_entries = '  readonly property var defaultIndicatorEntries: [ "PasswordlessSudo", "ScreenRecording", "RemoteSession", "Reminder", "NightLight", "Dnd", "StayAwake" ]'
-        new_entries = '  readonly property var defaultIndicatorEntries: [ "PasswordlessSudo", "ScreenRecording", "RemoteSession", "Reminder", "NightLight", "Dnd", "OrbAfk", "StayAwake" ]'
+        old_entries = '  readonly property var defaultIndicatorEntries: [ "PasswordlessSudo", "PasswordlessLogin", "ScreenRecording", "RemoteSession", "Reminder", "NightLight", "Dnd", "StayAwake" ]'
+        new_entries = '  readonly property var defaultIndicatorEntries: [ "PasswordlessSudo", "PasswordlessLogin", "ScreenRecording", "RemoteSession", "Reminder", "NightLight", "Dnd", "OrbAfk", "StayAwake" ]'
         src = replace_once(src, old_entries, new_entries, "Indicators.qml defaultIndicatorEntries")
         widgets_ind.write_text(src, encoding="utf-8")
 

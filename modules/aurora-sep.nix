@@ -566,7 +566,7 @@ in
       ];
 
       nix.settings = {
-        substituters = [ "https://aurorasilicon.org/nixos-aurora/cache" ];
+        substituters = [ "https://pkgs.aurorasilicon.org/nixos-aurora/cache" ];
         trusted-public-keys = [ auroraCachePublicKey ];
       };
 
@@ -784,16 +784,19 @@ in
         pkgs.libfprint
       ]
       ++ lib.optional (pkgs ? aurora-userpages) pkgs.aurora-userpages
-      ++ lib.optional (pkgs ? aurora-alsa-utils) pkgs.aurora-alsa-utils;
+      ++ lib.optional (
+        pkgs ? aurora-alsa-utils && !(config.aurora.hardware.audio.enable or false)
+      ) pkgs.aurora-alsa-utils;
 
       hardware.firmware = lib.optional (pkgs ? aurora-avd-firmware) pkgs.aurora-avd-firmware;
 
       # Expose `aurora_drv_video.so` (`libvaV4l2RequestAvd`) so sandboxed VA-API
       # clients (Firefox RDD, systemd units) discover AVD hardware decode without
       # `LIBVA_DRIVER_NAME`, plus `aurora-rusticl` for OpenCL 3.0 on the M2 GPU.
-      hardware.graphics.extraPackages =
+      hardware.graphics.extraPackages = lib.mkIf (!(config.aurora.hardware.graphics.enable or false)) (
         lib.optional (pkgs ? libvaV4l2RequestAvd) pkgs.libvaV4l2RequestAvd
-        ++ lib.optional (pkgs ? aurora-rusticl) pkgs.aurora-rusticl;
+        ++ lib.optional (pkgs ? aurora-rusticl) pkgs.aurora-rusticl
+      );
 
       # Backport upstream PipeWire patches 1010, 1013, 1014 from nixos-aurora
       # (`28d3fc413b`) onto `aurora-pipewire` when pinned `nixos-aurora` lacks them:
@@ -802,23 +805,25 @@ in
       #   failing forever with `-EPIPE` (`Broken pipe`) until PipeWire restarts.
       # - 1013-1014: prevent mid-cycle driver pending stalls when clients go idle
       #   or reactivate (which caused heartbeat gaps -> `-EPERM` -> `-EPIPE`).
-      services.pipewire.package = lib.mkIf (pkgs ? aurora-pipewire) (
-        let
-          extraPipewirePatches = [
-            ../pkgs/patches/pipewire/1010-alsa-prepare-a-stream-again-after-its-start-failed.patch
-            ../pkgs/patches/pipewire/1013-impl-node-don-t-update-the-driver-pending-state.patch
-            ../pkgs/patches/pipewire/1014-impl-node-remove-pending-from-peers-of-inactive-node.patch
-          ];
-          hasPatch =
-            patches: patchPath:
-            lib.any (p: lib.hasSuffix (baseNameOf (toString patchPath)) (toString p)) patches;
-          patchedAuroraPipewire = pkgs.aurora-pipewire.overrideAttrs (old: {
-            patches =
-              (old.patches or [ ]) ++ lib.filter (p: !(hasPatch (old.patches or [ ]) p)) extraPipewirePatches;
-          });
-        in
-        lib.mkDefault patchedAuroraPipewire
-      );
+      services.pipewire.package =
+        lib.mkIf (pkgs ? aurora-pipewire && !(config.aurora.hardware.audio.enable or false))
+          (
+            let
+              extraPipewirePatches = [
+                ../pkgs/patches/pipewire/1010-alsa-prepare-a-stream-again-after-its-start-failed.patch
+                ../pkgs/patches/pipewire/1013-impl-node-don-t-update-the-driver-pending-state.patch
+                ../pkgs/patches/pipewire/1014-impl-node-remove-pending-from-peers-of-inactive-node.patch
+              ];
+              hasPatch =
+                patches: patchPath:
+                lib.any (p: lib.hasSuffix (baseNameOf (toString patchPath)) (toString p)) patches;
+              patchedAuroraPipewire = pkgs.aurora-pipewire.overrideAttrs (old: {
+                patches =
+                  (old.patches or [ ]) ++ lib.filter (p: !(hasPatch (old.patches or [ ]) p)) extraPipewirePatches;
+              });
+            in
+            lib.mkDefault patchedAuroraPipewire
+          );
 
       services.fprintd.enable = true;
 
@@ -1203,6 +1208,16 @@ in
         systemd.packages = [ pkgs.aurora-fido ];
         systemd.services.aurora-fido = {
           wantedBy = [ "multi-user.target" ];
+          # A live switch updates userspace before the matching SEP driver
+          # can boot. Defer only across releases without the device. On the
+          # target kernel let the daemon report missing or incompatible SEP.
+          serviceConfig.ExecCondition = pkgs.writeShellScript "aurora-fido-kernel-check" ''
+            running="$(${pkgs.coreutils}/bin/uname -r)" || exit 255
+            if [[ ! -c /dev/sep-key && "$running" != ${lib.escapeShellArg config.boot.kernelPackages.kernel.modDirVersion} ]]; then
+              echo "Aurora FIDO deferred until reboot into the configured kernel (/dev/sep-key unavailable)" >&2
+              exit 1
+            fi
+          '';
           path = [
             config.systemd.package
             pkgs.util-linux

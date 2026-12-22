@@ -5,6 +5,14 @@
   marketplaceSrc ? null,
 }:
 let
+  # These plugins have local UI/IPC patches against the November interfaces.
+  # Migrate each group with its companion scripts and regression tests.
+  compat = pkgs.fetchFromGitHub {
+    owner = "omacom";
+    repo = "omarchy";
+    rev = "6194f4606c585da8b839b87df9120b7d796afedf";
+    hash = "sha256-6GIMRXFOa0YAyZRO71oOtTY4mRWAvK/oRBtfM4llfBo=";
+  };
   omarchyPython = pkgs.python3.withPackages (ps: [ ps.pygobject3 ]);
   omarchyTesseract = pkgs.tesseract.override { enableLanguages = [ "eng" ]; };
 
@@ -124,15 +132,25 @@ let
         nativeBuildInputs = [
           pkgs.bash
           omarchyPython
+          pkgs.perl
         ];
       }
       ''
         mkdir -p "$out"
 
-        cp -r --no-preserve=mode "${omarchySrc}/shell" "$out/shell"
+        cp -r "${omarchySrc}/shell" "$out/shell"
+        chmod -R u+w "$out/shell"
         cp -r --no-preserve=mode "${omarchySrc}/config" "$out/config"
         cp -r --no-preserve=mode "${omarchySrc}/default" "$out/default"
         cp -r --no-preserve=mode "${omarchySrc}/bin" "$out/bin"
+        for part in shell/plugins/{agents,notifications,panels/{audio,network,power,monitor},services/{battery,media}} shell/services/Brightness{Keys.qml,Model.js} bin/omarchy-brightness-display \
+          bin/omarchy-{agent,agent-local,agent-account-{add,rename,use,mode},agent-prompt,battery-status,network-captive-portal,audio-output-{sink,volume}}; do
+          rm -rf "$out/$part"
+          cp -r --no-preserve=mode "${compat}/$part" "$out/$part"
+        done
+        # Usage scripts import the Python API bundled with the agents plugin.
+        rm -f "$out"/bin/omarchy-agent-usage-*
+        cp --no-preserve=mode "${compat}"/bin/omarchy-agent-usage-* "$out/bin/"
         if [ -d "${omarchySrc}/install/helpers" ]; then
           mkdir -p "$out/install"
           cp -r --no-preserve=mode "${omarchySrc}/install/helpers" "$out/install/helpers"
@@ -171,10 +189,10 @@ let
           --replace-fail '"/usr/share/zoneinfo/zone1970.tab"' '"${pkgs.tzdata}/share/zoneinfo/zone1970.tab"'
 
         substituteInPlace "$out/shell/plugins/panels/elsewhen/Model.js" \
-          --replace-fail 'sudo -n timedatectl set-timezone "$1"' 'timedatectl --no-ask-password set-timezone "$1"'
+          --replace-fail 'sudo -n /usr/bin/omarchy-apply-timezone "$1"' 'timedatectl --no-ask-password set-timezone "$1"'
 
         substituteInPlace "$out/bin/omarchy-menu-timezone" \
-          --replace-fail 'sudo timedatectl set-timezone "$timezone"' 'timedatectl --no-ask-password set-timezone "$timezone"' \
+          --replace-fail 'sudo /usr/bin/omarchy-apply-timezone "$timezone"' 'timedatectl --no-ask-password set-timezone "$timezone"' \
           --replace-fail 'omarchy-shell -q omarchy.clock refresh' $'omarchy-shell -q omarchy.clock refresh\nomarchy-shell -q omarchy.elsewhen refresh || true'
 
         substituteInPlace "$out/shell/plugins/bar/widgets/Workspaces.qml" \
@@ -238,27 +256,25 @@ let
 
         substituteInPlace "$out/bin/omarchy-theme-set-gnome" \
           --replace-fail '"Adwaita-dark"' '"adw-gtk3-dark"' \
-          --replace-fail '"Adwaita"' '"adw-gtk3"' \
-          --replace-fail '"Yaru-blue"' '"MoreWaita"'
+          --replace-fail 'gtk-theme "Adwaita"' 'gtk-theme "adw-gtk3"' \
+          --replace-fail 'icon-theme "Adwaita"' 'icon-theme "MoreWaita"'
 
         substituteInPlace "$out/bin/omarchy-theme-set-foot" \
           --replace-fail '"$foot_ini" 2>/dev/null | tail -n 1)' '"$HOME/.config/foot/foot.ini" "$foot_ini" 2>/dev/null | tail -n 1)'
 
         substituteInPlace "$out/bin/omarchy-restart-terminal" \
-          --replace-fail 'if pgrep -x ghostty >/dev/null; then' 'if pgrep -x "ghostty|\.ghostty-wrappe" >/dev/null 2>&1; then' \
-          --replace-fail 'killall -SIGUSR2 ghostty' 'pkill -SIGUSR2 -x "ghostty|\.ghostty-wrappe" || true' \
-          --replace-fail 'if pgrep -x kitty >/dev/null; then' 'if pgrep -x "kitty|\.kitty-wrapped" >/dev/null 2>&1; then' \
-          --replace-fail 'killall -SIGUSR1 kitty >/dev/null' 'pkill -SIGUSR1 -x "kitty|\.kitty-wrapped" >/dev/null 2>&1 || true'
+          --replace-fail 'pkill -SIGUSR2 --require-handler -x ghostty' 'pkill -SIGUSR2 --require-handler -x "ghostty|\.ghostty-wrappe"' \
+          --replace-fail 'pkill -SIGUSR1 -x kitty' 'pkill -SIGUSR1 -x "kitty|\.kitty-wrapped"'
 
         substituteInPlace "$out/shell/plugins/services/nightlight/Service.qml" \
-          --replace-fail 'uwsm-app -- hyprsunset' 'uwsm-app -- ${pkgs.hyprsunset}/bin/hyprsunset'
+          --replace-fail 'omarchy-launch-app -- hyprsunset' 'omarchy-launch-app -- ${pkgs.hyprsunset}/bin/hyprsunset'
 
         substituteInPlace "$out/bin/omarchy-toggle-nightlight" \
-          --replace-fail 'uwsm-app -- hyprsunset' 'uwsm-app -- ${pkgs.hyprsunset}/bin/hyprsunset'
+          --replace-fail 'omarchy-launch-app -- hyprsunset' 'omarchy-launch-app -- ${pkgs.hyprsunset}/bin/hyprsunset'
 
         substituteInPlace "$out/bin/omarchy-capture-screenrecording" \
-          --replace-fail 'if [[ $STATUS != "true" && ! -d $OUTPUT_DIR ]]; then' $'if [[ $STATUS != "true" && ! -d $OUTPUT_DIR && ( $OUTPUT_DIR == "$HOME" || $OUTPUT_DIR == "$HOME/"* ) ]]; then\n  mkdir -p "$OUTPUT_DIR" 2>/dev/null || true\nfi\nif [[ $STATUS != "true" && ! -d $OUTPUT_DIR ]]; then' \
-          --replace-fail $'    local image_args=()\n    [[ -s $preview ]] && image_args=(--image "$preview")\n\n    omarchy-notification-send "$(omarchy-i18n capture.recordingSaved)" "$(recording_details "$filename")" \\\n      -t 10000 "''${image_args[@]}" \\\n      --action "$(omarchy-i18n capture.recordingOpen)" mpv -- \\\n      --action "$(omarchy-i18n capture.recordingCut)" omacut \\\n      --with "$filename"' $'    local image_args=() cut_args=()\n    [[ -s $preview ]] && image_args=(--image "$preview")\n    omarchy-cmd-present omacut && cut_args=(--action "$(omarchy-i18n capture.recordingCut)" omacut)\n\n    omarchy-notification-send "$(omarchy-i18n capture.recordingSaved)" "$(recording_details "$filename")" \\\n      -t 10000 "''${image_args[@]}" \\\n      --action "$(omarchy-i18n capture.recordingOpen)" mpv -- \\\n      "''${cut_args[@]}" \\\n      --with "$filename"'
+          --replace-fail 'if [[ ! -d $OUTPUT_DIR ]]; then' $'if [[ ! -d $OUTPUT_DIR && ( $OUTPUT_DIR == "$HOME" || $OUTPUT_DIR == "$HOME/"* ) ]]; then\n  mkdir -p "$OUTPUT_DIR" 2>/dev/null || true\nfi\nif [[ ! -d $OUTPUT_DIR ]]; then' \
+          --replace-fail $'    local image_args=()\n    [[ -s $preview ]] && image_args=(--image "$preview")\n\n    omarchy-notification-send "$(omarchy-i18n capture.recordingSaved)" "$(recording_details "$filename")" \\\n      -t 10000 "''${image_args[@]}" \\\n      --action "$(omarchy-i18n capture.recordingOpen)" omaview open \\\n      --action "$(omarchy-i18n capture.recordingCut)" omacut \\\n      --with "$filename"' $'    local image_args=() cut_args=()\n    [[ -s $preview ]] && image_args=(--image "$preview")\n    omarchy-cmd-present omacut && cut_args=(--action "$(omarchy-i18n capture.recordingCut)" omacut)\n\n    omarchy-notification-send "$(omarchy-i18n capture.recordingSaved)" "$(recording_details "$filename")" \\\n      -t 10000 "''${image_args[@]}" \\\n      --action "$(omarchy-i18n capture.recordingOpen)" mpv -- \\\n      "''${cut_args[@]}" \\\n      --with "$filename"'
 
         substituteInPlace "$out/bin/omarchy-menu-file" \
           --replace-fail $'for path in "''${paths[@]}"; do\n  [[ -e $path ]] || { echo "Path not found: $path" >&2; exit 1; }\ndone' $'existing_paths=()\nfor path in "''${paths[@]}"; do\n  [[ -e $path ]] && existing_paths+=("$path")\ndone\nif (( ''${#existing_paths[@]} == 0 )); then\n  echo "Path not found: ''${paths[0]}" >&2\n  exit 1\nfi\npaths=("''${existing_paths[@]}")'
@@ -490,6 +506,11 @@ let
         find "$out/shell" -type f -name '*.sh' -exec chmod +x {} +
         find "$out/bin" -type f -exec chmod +x {} +
         patchShebangs "$out/shell" "$out/bin"
+
+        # Shell startup can succeed even when every plugin failed to load.
+        "$out/shell/services/scan-plugins" "$out/shell/plugins" > manifests
+        grep -q '^===firstparty::.*::.*plugins/bar===$' manifests
+        test "$(grep -c 'function wake(): string' "$out/shell/plugins/lock/Service.qml")" = 1
       '';
 in
 pkgs.runCommandCC "omarchy-shell"

@@ -591,6 +591,9 @@ in
         "vm.page-cluster" = lib.mkDefault 0;
         "vm.watermark_boost_factor" = lib.mkDefault 0;
         "vm.watermark_scale_factor" = lib.mkDefault 125;
+        # Bound writeback bursts during builds, independent of installed RAM.
+        "vm.dirty_background_bytes" = lib.mkDefault (64 * 1024 * 1024);
+        "vm.dirty_bytes" = lib.mkDefault (256 * 1024 * 1024);
         # Coalesce background ext4/NVMe dirty page writebacks (15s instead of 5s)
         # to reduce periodic ANS2 NVMe + E-core wakeups at idle.
         "vm.dirty_writeback_centisecs" = lib.mkDefault 1500;
@@ -619,6 +622,19 @@ in
         ++ lib.optionals (pkgs.stdenv.hostPlatform.system == "aarch64-linux" && pkgs ? asahi-bless) [
           pkgs.asahi-bless
         ];
+
+      # Protect interactive workloads through the cgroup hierarchy without
+      # prohibiting swap for clients that share the compositor's cgroup.
+      systemd.slices.user.sliceConfig.MemoryLow = "1G";
+      systemd.slices."user-" = {
+        overrideStrategy = "asDropin";
+        sliceConfig.MemoryLow = "1G";
+      };
+      systemd.services."user@".serviceConfig.MemoryLow = "1G";
+      systemd.user.slices.session.sliceConfig = {
+        CPUWeight = 500;
+        MemoryLow = "1G";
+      };
 
       environment.etc =
         let
@@ -656,8 +672,7 @@ in
         # Enable PCIe/USB/GPU Runtime PM autosuspend on Apple Silicon M2 (T8112)
         ACTION=="add", SUBSYSTEM=="pci", TEST=="power/control", ATTR{power/control}="auto"
         ACTION=="add", SUBSYSTEM=="platform", DRIVER=="asahi", TEST=="power/autosuspend_delay_ms", ATTR{power/autosuspend_delay_ms}="200", RUN+="${pkgs.coreutils}/bin/chgrp wheel /sys%p/power/autosuspend_delay_ms", RUN+="${pkgs.coreutils}/bin/chmod 0664 /sys%p/power/autosuspend_delay_ms"
-        # Bypass mq-deadline software spinlocks on Apple ANS2 NVMe hardware queues.
-        ACTION=="add|change", SUBSYSTEM=="block", KERNEL=="nvme[0-9]*n[0-9]*", ATTR{queue/scheduler}="none"
+        # Keep the kernel scheduler on ANS2. Its namespaces share a tag set.
         # Hide internal Apple Silicon iBoot, RecoveryOS, and SEP-encrypted APFS container partitions from desktop volume managers.
         SUBSYSTEM=="block", KERNEL=="nvme0n*", ENV{ID_PART_ENTRY_TYPE}=="69646961-6700-11aa-aa11-00306543ecac|52637672-7900-11aa-aa11-00306543ecac|7c3457ef-0000-11aa-aa11-00306543ecac", ENV{UDISKS_IGNORE}="1"
       '';

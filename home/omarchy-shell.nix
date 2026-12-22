@@ -683,6 +683,7 @@ in
       };
       Service = {
         Type = "simple";
+        Slice = "session.slice";
         Environment = [
           "OMARCHY_PATH=${omarchyShellPkg.sharePath}"
           "\"OMARCHY_MENU_FONT=${theme.fonts.sans.name}\""

@@ -11,8 +11,7 @@
     };
 
     nixos-aurora = {
-      url = "github:aurora-silicon/nixos-aurora/4b025a0cfd35bede6bc87a50fcce6e2a95170f39";
-      inputs.nixpkgs.follows = "nixpkgs";
+      url = "github:aurora-silicon/nixos-aurora/b855776c10c676a6f4b62c505011a2c0943070a3";
     };
 
     home-manager = {
@@ -33,12 +32,12 @@
     };
 
     omarchy = {
-      url = "github:omacom/omarchy/6194f4606c585da8b839b87df9120b7d796afedf";
+      url = "github:omacom/omarchy/06c4b7aeb1ec90ba05de04a92393fb48a7006331";
       flake = false;
     };
 
     omarchy-plugin-marketplace = {
-      url = "github:omacom/omarchy-plugin-marketplace/d2a854554c778b06911f6c878d9ea0d4522c4a14";
+      url = "github:omacom/omarchy-plugin-marketplace/c8b363c229f3ad8110b2570a3d1f88e26a68d4fb";
       flake = false;
     };
 

@@ -396,14 +396,7 @@ in
     '';
     postPatch = (old.postPatch or "") + ''
       substituteInPlace aurora_fido/touchid.py \
-        --replace-fail '@setfacl@' '${final.acl}/bin/setfacl' \
-        --replace-fail '@notifierPath@' '${
-          final.lib.makeBinPath [
-            final.util-linux
-            final.libnotify
-            final.glib.bin
-          ]
-        }'
+        --replace-fail '@setfacl@' '${final.acl}/bin/setfacl'
     '';
   });
 }

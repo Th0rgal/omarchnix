@@ -56,6 +56,20 @@ lib.nixosSystem {
         lib.optionals withAuroraOverlay [
           nixos-aurora.inputs.apple-silicon.overlays.default
           nixos-aurora.overlays.default
+          (_: _: {
+            # Keep Asahi’s kernel override interface and Aurora’s cached toolchain.
+            inherit (nixos-aurora.nixosConfigurations.aurora-minimal.pkgs)
+              linux-asahi
+              mesa
+              firefox-unwrapped
+              aurora-avd-firmware
+              aurora-userpages
+              aurora-sep
+              aurora-xart
+              aurora-fido
+              aurora-touchid-rearm
+              ;
+          })
         ]
         ++ lib.optionals withAsahiOverlay [
           apple-silicon-support.overlays.default
@@ -67,7 +81,16 @@ lib.nixosSystem {
       nix.registry.nixpkgs.flake = nixpkgs;
     }
   ]
-  ++ lib.optional withAuroraOverlay nixos-aurora.inputs.apple-silicon.nixosModules.default
+  ++ lib.optionals withAuroraOverlay [
+    nixos-aurora.inputs.apple-silicon.nixosModules.default
+    nixos-aurora.nixosModules.hardware
+    {
+      # Keep the existing M2 firmware handoff, SEP and bootloader ownership.
+      aurora.hardware.firmware.enable = false;
+      aurora.hardware.platform.enable = false;
+      hardware.asahi.setupAsahiSound = lib.mkForce false;
+    }
+  ]
   ++ lib.optional withAsahiOverlay apple-silicon-support.nixosModules.apple-silicon-support
   ++ lib.optional includeOmarchnixModule omarchnixModule
   # Hosts built with the bundled module get their profile from `platform`.

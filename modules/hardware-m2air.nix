@@ -528,7 +528,6 @@ in
             "ourad"
             "omarchy-shell"
             "omarchnix-reaper"
-            "omarchy-orb-agent-sync"
             "smartconnectd"
             "rencal-notifierd"
           ]

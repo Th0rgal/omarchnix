@@ -189,7 +189,6 @@ in
       trayWidgetIds = lib.mkOption {
         type = lib.types.listOf lib.types.str;
         default = [
-          "omarchy.agents"
           "omarchy.monitor"
         ];
         description = "Widget IDs placed inside the collapsible `bar.layout.tray` drawer and deduplicated out of `bar.layout.right`.";
@@ -393,60 +392,6 @@ in
         description = "Coding agents for which `omarchnix` provisions skills and live theme hooks.";
       };
 
-      orbSync = {
-        enable = lib.mkOption {
-          type = lib.types.bool;
-          default = true;
-          description = ''
-            Sync Omarchy's `omarchy.agents` status-bar plugin (`~/.local/state/omarchy/agents/usage/*.json`)
-            with Orb Core (`~/.orb/connection.json`), falling back cleanly to upstream local collectors
-            when Orb is not configured.
-          '';
-        };
-
-        orbOnly = lib.mkOption {
-          type = lib.types.bool;
-          default = true;
-          description = ''
-            When Orb Core is connected, skip fanning out to upstream's 22 local transcript/SQLite
-            collectors on each refresh and prune stale local stub records (~35x lower CPU/RAM per poll).
-          '';
-        };
-
-        minimalHud = lib.mkOption {
-          type = lib.types.bool;
-          default = true;
-          description = ''
-            Streamline `omarchy.agents` into a focused Quota & Account-Switch HUD (removing starter
-            prompt tiles, per-provider terminal launch buttons, right-click launcher, in-panel OAuth
-            wizard, and inline rename).
-          '';
-        };
-
-        launchInOrb = lib.mkOption {
-          type = lib.types.bool;
-          default = false;
-          description = ''
-            Route `omarchy-agent` and `omarchy-agent-prompt` actions into Orb Desktop's New Agent
-            composer (`~/.orb/desktop-command.json`). Disabled by default when launching directly in Orb.
-          '';
-        };
-
-        manageAccountsInPanel = lib.mkOption {
-          type = lib.types.bool;
-          default = false;
-          description = ''
-            Install `omarchy-agent-account-add` and `omarchy-agent-account-rename` overrides for
-            in-panel OAuth sign-in and account renaming (disabled by default in favor of Orb Desktop).
-          '';
-        };
-
-        pollInterval = lib.mkOption {
-          type = lib.types.str;
-          default = "5m";
-          description = "Background systemd user timer interval for `omarchy-orb-agent usage-update`.";
-        };
-      };
     };
   };
 

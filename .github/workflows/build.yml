@@ -181,6 +181,20 @@ jobs:
           nix fmt
           git diff --exit-code
 
+  shell:
+    needs: plan
+    if: needs.plan.outputs.run_vm_checks == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+      - uses: cachix/install-nix-action@v31
+      - uses: DeterminateSystems/magic-nix-cache-action@v15
+      - run: nix build --no-link -L .#checks.x86_64-linux.shell-models .#orb-approvals
+      - run: nix run .#shell-smoke | tee -a "$GITHUB_STEP_SUMMARY"
+        shell: bash
+
   checks:
     needs: plan
     if: needs.plan.outputs.run_vm_checks == 'true'
@@ -216,11 +230,8 @@ jobs:
         if: runner.environment != 'self-hosted'
       - name: Run NixOS checks
         run: |
-          nix build .#checks.x86_64-linux.modules-eval -L
-          nix build .#checks.x86_64-linux.security -L
-          nix build .#checks.x86_64-linux.desktop -L --out-link desktop-check
-          nix build .#checks.x86_64-linux.omarchy-compat -L
-          nix build .#checks.x86_64-linux.aurora-sep -L
+          nix build --no-link -L .#checks.x86_64-linux.{modules-eval,security,desktop,omarchy-compat,aurora-sep}
+          nix build .#checks.x86_64-linux.desktop --out-link desktop-check
       - name: Push built derivations to OVH GRA Nix cache
         if: github.event_name == 'push' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)
         env:

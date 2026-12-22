@@ -328,7 +328,8 @@ testPkgs.testers.runNixOSTest {
         assert guard.startswith("/nix/store/") and guard.endswith("-aurora-fido-kernel-check")
         sepvm.succeed(guard)
         sepvm.succeed(f"sed 's|^running=.*|running=older-kernel|' {guard} >/tmp/older-kernel")
-        sepvm.succeed("bash /tmp/older-kernel; test $? = 1")
+        status, output = sepvm.execute("bash /tmp/older-kernel 2>&1")
+        assert status == 1 and "deferred until reboot" in output, (status, output)
 
     with subtest("61-omarchnix-iboot-isc.rules creates /dev/disk/by-partlabel/iBootSystemContainer even with empty GPT label"):
         sepvm.succeed(

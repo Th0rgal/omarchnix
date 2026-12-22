@@ -208,7 +208,7 @@ Item {
     return OsdModel.iconFor(name, percent)
   }
 
-  function show(iconName, rawMessage, rawValue, rawMax, rawProgressText, rawDuration) {
+  function show(iconName, rawMessage, rawValue, rawMax, rawProgressText, rawDuration, audioSink) {
     var wasOpen = root.opened
     var prevValue = root.value
     var prevMuted = root.isMuted
@@ -221,7 +221,8 @@ Item {
       rawMax,
       rawProgressText,
       rawDuration,
-      Commons.I18n.formatNumber
+      Commons.I18n.formatNumber,
+      audioSink ? PulseAudio.ports[audioSink] : PulseAudio.defaultPort
     )
 
     var nextRatio = next.hasProgress ? Math.max(0.0, Math.min(1.0, next.value / next.maxValue)) : 0.0
@@ -278,7 +279,8 @@ Item {
         p.value === undefined ? "" : String(p.value),
         p.max === undefined ? "100" : String(p.max),
         p.progressText || "",
-        p.duration === undefined ? "1350" : String(p.duration)
+        p.duration === undefined ? "1350" : String(p.duration),
+        p.audioSink
       )
     } catch (e) {}
   }

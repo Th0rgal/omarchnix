@@ -149,34 +149,14 @@ let
       };
     }) skillFiles;
 
-  orbAgentSyncPkg =
-    pkgs.orb-agent-sync or (
-      if (pkgs ? omarchnix) && (pkgs.omarchnix ? orb-agent-sync) then
-        pkgs.omarchnix.orb-agent-sync
-      else
-        pkgs.callPackage ../pkgs/orb-agent-sync.nix { }
-    );
-
-  usageUpdateCmd =
-    "${orbAgentSyncPkg}/bin/omarchy-orb-agent usage-update"
-    + lib.optionalString cfg.agents.orbSync.orbOnly " --orb-only";
-
-  mkAgentOverride = subcmdArgs: {
-    executable = true;
-    text = ''
-      #!/usr/bin/env bash
-      exec "${orbAgentSyncPkg}/bin/omarchy-orb-agent" ${subcmdArgs} "$@"
-    '';
-  };
 in
 {
   config = lib.mkIf (cfg.enable && cfg.agents.enable) {
-    home.packages =
-      lib.optionals cfg.agents.orbSync.enable [
-        orbAgentSyncPkg
-      ]
-      ++ [ (pkgs.callPackage ../pkgs/orb-grant.nix { }) ];
 
+    home.packages = [
+      (pkgs.callPackage ../pkgs/orb-approvals.nix { })
+      (pkgs.callPackage ../pkgs/orb-grant.nix { })
+    ];
     home.file = lib.mkIf cfg.agents.installSkills (
       (mkSkillFilesFor ".agents/skills/omarchnix")
       // lib.optionalAttrs (builtins.elem "claude" cfg.agents.targets) (
@@ -217,49 +197,7 @@ in
             + "\n";
         }
       ))
-      (lib.mkIf cfg.agents.orbSync.enable (
-        {
-          "omarchy/agent-overrides/omarchy-agent-usage-update" = mkAgentOverride (
-            "usage-update" + lib.optionalString cfg.agents.orbSync.orbOnly " --orb-only"
-          );
-          "omarchy/agent-overrides/omarchy-agent-account-use" = mkAgentOverride "account-use";
-          "omarchy/agent-overrides/omarchy-agent-account-mode" = mkAgentOverride "account-mode";
-          "omarchy/agent-overrides/omarchy-agent-account-add" = mkAgentOverride "account-add";
-        }
-        // lib.optionalAttrs cfg.agents.orbSync.manageAccountsInPanel {
-          "omarchy/agent-overrides/omarchy-agent-account-rename" = mkAgentOverride "account-rename";
-        }
-        // lib.optionalAttrs cfg.agents.orbSync.launchInOrb {
-          "omarchy/agent-overrides/omarchy-agent" = mkAgentOverride "launch";
-          "omarchy/agent-overrides/omarchy-agent-prompt" = mkAgentOverride "prompt";
-        }
-      ))
     ];
 
-    systemd.user.services.omarchy-orb-agent-sync = lib.mkIf cfg.agents.orbSync.enable {
-      Unit = {
-        Description = "Sync Omarchy agent usage bar with Orb Core";
-        After = [ "graphical-session.target" ];
-      };
-      Service = {
-        Type = "oneshot";
-        ExecStart = usageUpdateCmd;
-      };
-    };
-
-    systemd.user.timers.omarchy-orb-agent-sync = lib.mkIf cfg.agents.orbSync.enable {
-      Unit = {
-        Description = "Periodic Orb Core usage sync for Omarchy agent bar";
-      };
-      Timer = {
-        OnBootSec = "15s";
-        OnUnitActiveSec = cfg.agents.orbSync.pollInterval;
-        AccuracySec = "1m";
-        Persistent = false;
-      };
-      Install = {
-        WantedBy = [ "timers.target" ];
-      };
-    };
   };
 }

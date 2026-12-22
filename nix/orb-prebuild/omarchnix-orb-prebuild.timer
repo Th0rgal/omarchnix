@@ -1,0 +1,11 @@
+[Unit]
+Description=Check the newest public Orb revision after login and every 30 minutes
+
+[Timer]
+OnStartupSec=5min
+OnUnitInactiveSec=30min
+RandomizedDelaySec=90
+Unit=omarchnix-orb-prebuild.service
+
+[Install]
+WantedBy=timers.target

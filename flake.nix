@@ -248,6 +248,7 @@
           inherit (pkgs) omarchy-quickshare;
           inherit (pkgs) omarchy-nearby;
           inherit (pkgs) orb-approvals;
+          m2air-power = pkgs.callPackage ./pkgs/m2air-power { };
           shell-smoke = pkgs.writeShellScriptBin "shell-smoke" ''
             export PATH="${
               pkgs.lib.makeBinPath [
@@ -309,6 +310,24 @@
             rehearsalConfig = self.nixosConfigurations.rehearsal.config;
             vmConfig = self.nixosConfigurations.vm.config;
           };
+
+          m2air-policy =
+            pkgs.runCommandCC "m2air-policy-tests"
+              {
+                nativeBuildInputs = [
+                  pkgs.python3
+                  pkgs.rustc
+                ];
+              }
+              ''
+                mkdir app-nap omarchy-power
+                cp ${./pkgs/app-nap/test-power-policy.py} app-nap/test-power-policy.py
+                cp ${./pkgs/omarchy-power/omarchnix-m2-profile} omarchy-power/omarchnix-m2-profile
+                python3 -B app-nap/test-power-policy.py
+                rustc --edition 2021 --test ${./pkgs/app-nap/omarchnix-app-napd.rs} -o test-nap
+                ./test-nap
+                touch "$out"
+              '';
 
           shell-models =
             pkgs.runCommand "omarchnix-shell-models"

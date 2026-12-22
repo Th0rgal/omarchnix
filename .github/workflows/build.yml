@@ -82,7 +82,7 @@ jobs:
 
           # Only run the slow KVM NixOS VM suite (desktop/security/omarchy-compat/aurora-sep)
           # when PR changes touch desktop/security/packaging/tests/flake inputs.
-          if echo "$changed" | grep -qE '^(home/|pkgs/|overlays/|tests/|flake\.(nix|lock)$|\.github/workflows/build\.yml$|modules/(desktop|hyprland|quickshell|aurora|security|display|greeter|pam|app-nap|flea|omarchy))'; then
+          if echo "$changed" | grep -qE '^(home/|pkgs/|overlays/|tests/|flake\.(nix|lock)$|\.github/workflows/build\.yml$|modules/(m2air-power|hardware-m2air|desktop|hyprland|quickshell|aurora|security|display|greeter|pam|app-nap|flea|omarchy))'; then
             echo "run_vm_checks=true" >> "$GITHUB_OUTPUT"
           else
             echo "run_vm_checks=false" >> "$GITHUB_OUTPUT"
@@ -191,7 +191,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: cachix/install-nix-action@v31
       - uses: DeterminateSystems/magic-nix-cache-action@v15
-      - run: nix build --no-link -L .#checks.x86_64-linux.shell-models .#orb-approvals
+      - run: nix build --no-link -L .#checks.x86_64-linux.shell-models .#orb-approvals .#m2air-power .#checks.x86_64-linux.m2air-policy
       - run: nix run .#shell-smoke | tee -a "$GITHUB_STEP_SUMMARY"
         shell: bash
 

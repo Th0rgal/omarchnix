@@ -56,6 +56,7 @@ in
 {
   imports = [
     ./aurora-sep.nix
+    ./m2air-power.nix
   ];
 
   options.omarchnix.hardware.m2air = {
@@ -88,6 +89,11 @@ in
       type = lib.types.nullOr (lib.types.ints.between 40 100);
       default = null;
       description = "Apple SMC battery charge start threshold (%) written to macsmc-battery when present.";
+    };
+
+    experiments = {
+      lazyRcu = lib.mkEnableOption "experimental lazy RCU callbacks (rebuilds the kernel)";
+      normalTicks = lib.mkEnableOption "standard idle tick suppression without isolating P cores";
     };
 
     efficiencyCoreSteering = lib.mkOption {
@@ -445,13 +451,21 @@ in
       # - `workqueue.power_efficient=1`: packs unbound workqueues onto active E-cores.
       # - `pcie_aspm.policy=powersupersave`: enables PCIe L1.1/L1.2 substates (BCM4387 Wi-Fi).
       # - `nohz_full=4-7`: suppresses 1000 Hz scheduler ticks on single-task Avalanche P-cores.
+      boot.kernelPatches = lib.optional cfg.experiments.lazyRcu {
+        name = "m2air-lazy-rcu";
+        patch = null;
+        structuredExtraConfig = {
+          RCU_NOCB_CPU = lib.kernel.yes;
+          RCU_LAZY = lib.kernel.yes;
+        };
+      };
       boot.kernelParams = [
         "cpuidle.governor=teo"
-        "rcutree.enable_rcu_lazy=1"
         "workqueue.power_efficient=1"
         "pcie_aspm.policy=powersupersave"
-        "nohz_full=4-7"
       ]
+      ++ lib.optional (!cfg.experiments.normalTicks) "nohz_full=4-7"
+      ++ lib.optional cfg.experiments.lazyRcu "rcutree.enable_rcu_lazy=1"
       ++ lib.optional cfg.showNotch "appledrm.show_notch=1";
 
       # Size zstd ZRAM to 100% of logical RAM (~15 GiB uncompressed -> ~3.8 GiB
@@ -670,7 +684,7 @@ in
         SUBSYSTEM=="cpu", KERNEL=="cpu0|cpu4|cpu5|cpu6|cpu7", RUN+="${pkgs.runtimeShell} -c '${pkgs.coreutils}/bin/chgrp wheel /sys/devices/system/cpu/cpufreq/policy*/scaling_max_freq /sys/devices/system/cpu/cpufreq/boost /sys/devices/system/cpu/cpu[4-7]/online 2>/dev/null || true; ${pkgs.coreutils}/bin/chmod 0664 /sys/devices/system/cpu/cpufreq/policy*/scaling_max_freq /sys/devices/system/cpu/cpufreq/boost /sys/devices/system/cpu/cpu[4-7]/online 2>/dev/null || true'"
         # Enable PCIe/USB/GPU Runtime PM autosuspend on Apple Silicon M2 (T8112)
         ACTION=="add", SUBSYSTEM=="pci", TEST=="power/control", ATTR{power/control}="auto"
-        ACTION=="add", SUBSYSTEM=="platform", DRIVER=="asahi", TEST=="power/autosuspend_delay_ms", ATTR{power/autosuspend_delay_ms}="200", RUN+="${pkgs.coreutils}/bin/chgrp wheel /sys%p/power/autosuspend_delay_ms", RUN+="${pkgs.coreutils}/bin/chmod 0664 /sys%p/power/autosuspend_delay_ms"
+        ACTION=="add", SUBSYSTEM=="platform", DRIVER=="asahi|aurora|aurora-agx", ATTR{power/runtime_status}=="active|suspended", TEST=="power/autosuspend_delay_ms", RUN+="${pkgs.coreutils}/bin/chgrp wheel /sys%p/power/autosuspend_delay_ms", RUN+="${pkgs.coreutils}/bin/chmod 0664 /sys%p/power/autosuspend_delay_ms"
         # Keep the kernel scheduler on ANS2. Its namespaces share a tag set.
         # Hide internal Apple Silicon iBoot, RecoveryOS, and SEP-encrypted APFS container partitions from desktop volume managers.
         SUBSYSTEM=="block", KERNEL=="nvme0n*", ENV{ID_PART_ENTRY_TYPE}=="69646961-6700-11aa-aa11-00306543ecac|52637672-7900-11aa-aa11-00306543ecac|7c3457ef-0000-11aa-aa11-00306543ecac", ENV{UDISKS_IGNORE}="1"

@@ -252,6 +252,7 @@
             export PATH="${
               pkgs.lib.makeBinPath [
                 pkgs.sway-unwrapped
+                pkgs.socat
                 pkgs.inotify-tools
                 pkgs.dbus
                 pkgs.coreutils

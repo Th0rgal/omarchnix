@@ -180,6 +180,7 @@ in
 assert m2airConfig.omarchnix.hardware.m2air.touchId.enable == false;
 assert m2airAuroraConfig.omarchnix.hardware.m2air.touchId.enable == true;
 assert m2airAuroraConfig.omarchnix.hardware.m2air.touchId.fido.enable == true;
+assert m2airAuroraConfig.systemd.services.aurora-fido.serviceConfig ? ExecCondition;
 assert m2airAuroraConfig.omarchnix.hardware.m2air.ane.enable == true;
 assert m2airAuroraConfig.users.groups ? accel;
 assert m2airAuroraConfig.systemd.services ? aurora-ane-firmware;
@@ -320,6 +321,14 @@ testPkgs.testers.runNixOSTest {
         assert "require_password_after_boot = yes" in conf, f"unexpected touchid.conf: {conf!r}"
         modprobe_cfg = sepvm.succeed("cat /etc/modprobe.d/aurora-sep-defaults.conf")
         assert "options apple_sep xart_writes=1 provision_keybag=1" in modprobe_cfg
+
+    with subtest("Matching VM kernel does not suppress FIDO startup even without SEP hardware"):
+        sepvm.succeed("test ! -c /dev/sep-key")
+        guard = sepvm.succeed("systemctl cat aurora-fido | sed -n 's/^ExecCondition=//p'").strip()
+        assert guard.startswith("/nix/store/") and guard.endswith("-aurora-fido-kernel-check")
+        sepvm.succeed(guard)
+        sepvm.succeed(f"sed 's|^running=.*|running=older-kernel|' {guard} >/tmp/older-kernel")
+        sepvm.succeed("bash /tmp/older-kernel; test $? = 1")
 
     with subtest("61-omarchnix-iboot-isc.rules creates /dev/disk/by-partlabel/iBootSystemContainer even with empty GPT label"):
         sepvm.succeed(

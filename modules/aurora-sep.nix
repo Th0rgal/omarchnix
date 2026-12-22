@@ -1208,6 +1208,16 @@ in
         systemd.packages = [ pkgs.aurora-fido ];
         systemd.services.aurora-fido = {
           wantedBy = [ "multi-user.target" ];
+          # A live switch updates userspace before the matching SEP driver
+          # can boot. Defer only across releases without the device. On the
+          # target kernel let the daemon report missing or incompatible SEP.
+          serviceConfig.ExecCondition = pkgs.writeShellScript "aurora-fido-kernel-check" ''
+            running="$(${pkgs.coreutils}/bin/uname -r)" || exit 255
+            if [[ ! -c /dev/sep-key && "$running" != ${lib.escapeShellArg config.boot.kernelPackages.kernel.modDirVersion} ]]; then
+              echo "Aurora FIDO deferred until reboot into the configured kernel (/dev/sep-key unavailable)" >&2
+              exit 1
+            fi
+          '';
           path = [
             config.systemd.package
             pkgs.util-linux

@@ -247,7 +247,22 @@
           inherit (pkgs) omdrop;
           inherit (pkgs) omarchy-quickshare;
           inherit (pkgs) omarchy-nearby;
-          inherit (pkgs) orb-agent-sync;
+          inherit (pkgs) orb-approvals;
+          shell-smoke = pkgs.writeShellScriptBin "shell-smoke" ''
+            export PATH="${
+              pkgs.lib.makeBinPath [
+                pkgs.sway-unwrapped
+                pkgs.inotify-tools
+                pkgs.dbus
+                pkgs.coreutils
+                pkgs.gnugrep
+                pkgs.gawk
+                pkgs.bash
+                pkgs.quickshell
+              ]
+            }:$PATH"
+            exec ${pkgs.bash}/bin/bash ${./tests/shell-smoke.sh} ${omarchy-shell}
+          '';
           inherit (pkgs) flea;
           inherit (pkgs) turbo-lean;
           inherit (pkgs) lean-infer;
@@ -293,6 +308,22 @@
             rehearsalConfig = self.nixosConfigurations.rehearsal.config;
             vmConfig = self.nixosConfigurations.vm.config;
           };
+
+          shell-models =
+            pkgs.runCommand "omarchnix-shell-models"
+              {
+                nativeBuildInputs = [
+                  pkgs.nodejs
+                  pkgs.bash
+                  pkgs.gnugrep
+                  pkgs.gnused
+                  pkgs.gawk
+                ];
+              }
+              ''
+                bash ${./tests/shell-models.sh} ${pkgs.omarchnix.omarchy-shell.sharePath} ${inputs.omarchy}
+                touch "$out"
+              '';
 
           omarchy-compat = import ./tests/omarchy-compat.nix {
             inherit pkgs inputs omarchyLib;
@@ -375,7 +406,8 @@
             assert aliceHm.wayland.windowManager.hyprland.enable == true;
             assert aliceHm.programs.waybar.enable == false;
             assert aliceHm.systemd.user.services ? omarchy-shell;
-            assert aliceHm.systemd.user.services ? omarchy-orb-agent-sync;
+            assert !(aliceHm.systemd.user.services ? omarchy-orb-agent-sync);
+            assert !(aliceHm.systemd.user.timers ? omarchy-orb-agent-sync);
             assert aliceHm.systemd.user.services ? murmure;
             assert standaloneNixos.config.systemd.services ? awdl0;
             assert standaloneNixos.config.systemd.services ? omdrop-awdl-sleep;

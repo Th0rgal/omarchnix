@@ -9,7 +9,7 @@
   xdg-utils,
 }:
 stdenvNoCC.mkDerivation {
-  pname = "orb-agent-sync";
+  pname = "orb-approvals";
   version = "0.1.0";
 
   dontUnpack = true;
@@ -19,7 +19,7 @@ stdenvNoCC.mkDerivation {
   buildPhase = ''
     runHook preBuild
     mkdir -p "$out/libexec" "$out/bin"
-    cp ${./orb-agent-sync.py} "$out/libexec/omarchy-orb-agent.py"
+    cp ${./orb-approvals.py} "$out/libexec/omarchy-orb-agent.py"
     chmod +x "$out/libexec/omarchy-orb-agent.py"
     patchShebangs "$out/libexec/omarchy-orb-agent.py"
 
@@ -43,7 +43,7 @@ stdenvNoCC.mkDerivation {
     HOME="$TMPDIR/home" mkdir -p "$TMPDIR/home"
     HOME="$TMPDIR/home" "$out/bin/omarchy-orb-agent" --self-test
     cp ${./test-orb-pending.py} test-orb-pending.py
-    cp ${./orb-agent-sync.py} orb-agent-sync.py
+    cp ${./orb-approvals.py} orb-approvals.py
     ${python3}/bin/python3 test-orb-pending.py
     runHook postCheck
   '';
@@ -51,7 +51,7 @@ stdenvNoCC.mkDerivation {
   dontInstall = true;
 
   meta = {
-    description = "Bidirectional sync and control bridge between Omarchy's agents bar plugin and Orb Core / Orb Desktop";
+    description = "Orb pending approvals and notification actions";
     license = lib.licenses.mit;
     mainProgram = "omarchy-orb-agent";
     platforms = lib.platforms.linux;

@@ -152,7 +152,7 @@ let
   effectiveTrayIds = lib.unique cfg.shell.trayWidgetIds;
   effectiveHiddenTrayIds = lib.unique cfg.shell.hiddenTrayIds;
   effectiveDisabledPlugins = lib.unique cfg.shell.disabledPlugins;
-  effectivePurgedIds = lib.unique cfg.shell.purgedPluginIds;
+  effectivePurgedIds = lib.unique ([ "omarchy.agents" ] ++ cfg.shell.purgedPluginIds);
 
   traySeedEntry = {
     id = "omarchy.tray";
@@ -192,15 +192,9 @@ let
       elsewhenSeedEntry
       { id = "omarchy.weather"; }
     ];
-    tray = map (
-      id:
-      {
-        inherit id;
-      }
-      // lib.optionalAttrs (id == "omarchy.agents" && cfg.agents.enable && cfg.agents.orbSync.enable) {
-        minimalHud = cfg.agents.orbSync.minimalHud;
-      }
-    ) (lib.filter (id: !(builtins.elem id effectivePurgedIds)) effectiveTrayIds);
+    tray = map (id: {
+      inherit id;
+    }) (lib.filter (id: !(builtins.elem id effectivePurgedIds)) effectiveTrayIds);
     right = [
       traySeedEntry
     ]
@@ -274,8 +268,6 @@ let
       dock = cfg.shell.dock;
       elsewhenCities = cfg.shell.elsewhenCities;
       showBatteryPercentage = cfg.shell.showBatteryPercentage;
-      agentsMinimalHud =
-        if cfg.agents.enable && cfg.agents.orbSync.enable then cfg.agents.orbSync.minimalHud else null;
       lockedPlugins = map (entry: {
         inherit (entry)
           id
@@ -430,13 +422,6 @@ let
         for it in layout.get("centerEnd", []):
             if item_id(it) == "omarchy.elsewhen" and not it.get("cities"):
                 it["cities"] = seed_cities
-
-    agents_min_hud = spec.get("agentsMinimalHud")
-    if isinstance(agents_min_hud, bool):
-        for sec_items in layout.values():
-            for it in sec_items:
-                if item_id(it) == "omarchy.agents":
-                    it["minimalHud"] = agents_min_hud
 
     show_batt_pct = spec.get("showBatteryPercentage")
     if isinstance(show_batt_pct, bool):

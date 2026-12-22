@@ -59,7 +59,7 @@ in
     inherit (final) omarchy-quickshare;
     inherit (final) omarchy-nearby;
     inherit (final) oura-daemon;
-    inherit (final) orb-agent-sync;
+    inherit (final) orb-approvals;
     inherit (final) flea;
     lean-mesh-standalone = final.callPackage ../pkgs/lean-mesh.nix {
       orbSrc = inputs.orb-mesh or inputs.orb;
@@ -147,7 +147,7 @@ in
     omarchyNearbySrc = inputs.omarchy-nearby;
     buildPlugin = final.omarchnix.buildPlugin;
   };
-  orb-agent-sync = final.callPackage ../pkgs/orb-agent-sync.nix { };
+  orb-approvals = final.callPackage ../pkgs/orb-approvals.nix { };
   orb-dev = final.callPackage ../pkgs/orb-dev.nix { };
   flea = final.callPackage ../pkgs/flea.nix {
     omarchySrc = inputs.omarchy;

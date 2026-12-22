@@ -1,0 +1,211 @@
+--- a/shell/plugins/services/battery/Service.qml
++++ b/shell/plugins/services/battery/Service.qml
+@@ -12,7 +12,8 @@
+   property string omarchyPath: Quickshell.env("OMARCHY_PATH")
+
+   readonly property int batteryThreshold: 10
+-  property string pendingPowerSource: ""
++  readonly property int autoLowPowerThreshold: 25
++  property var pendingPowerArgs: []
+   // Follows power-profiles-daemon's change signals, so nothing polls it.
+   // Quickshell never attaches that listener if the daemon failed when the
+   // shell started, so a one-off read on startup, on a power source change and
+@@ -37,6 +38,7 @@
+     id: persisted
+     reloadableId: "omarchy-battery"
+     property bool notifiedLowBattery: false
++    property bool autoLowPowerActive: false
+   }
+
+   WatchedFile {
+@@ -94,10 +96,27 @@
+     return BatteryModel.isDischarging(UPower.displayDevice, UPowerDeviceState.Discharging)
+   }
+
++  function queuePowerProfileCommand(args) {
++    pendingPowerArgs = args
++    if (!powerProfileProcess.running) runPendingPowerProfile()
++  }
++
+   function checkBattery() {
+     var state = BatteryModel.shouldWarnLowBattery(UPower.displayDevice, UPowerDeviceState.Discharging, batteryThreshold, persisted.notifiedLowBattery)
+     persisted.notifiedLowBattery = state.notifiedLowBattery
+     if (state.notify) sendLowBatteryWarning(state.level)
++
++    var lvl = state.level
++    var onBat = !!(UPower.displayDevice && UPower.displayDevice.isPresent && UPower.onBattery)
++    if (onBat && lvl >= 0 && lvl < autoLowPowerThreshold) {
++      if (!persisted.autoLowPowerActive) {
++        persisted.autoLowPowerActive = true
++        queuePowerProfileCommand(["omarchy-powerprofiles-set", "--ephemeral", "battery", "power-saver"])
++      }
++    } else if (persisted.autoLowPowerActive && (!onBat || lvl >= autoLowPowerThreshold)) {
++      persisted.autoLowPowerActive = false
++      if (onBat) applyPowerProfile()
++    }
+   }
+
+   function sendLowBatteryWarning(level) {
+@@ -110,13 +129,21 @@
+   }
+
+   function applyPowerProfile() {
+-    pendingPowerSource = UPower.onBattery ? "battery" : "ac"
+-    if (!powerProfileProcess.running) runPendingPowerProfile()
++    var lvl = batteryPercentage()
++    if (UPower.onBattery && lvl >= 0 && lvl < autoLowPowerThreshold) {
++      if (!persisted.autoLowPowerActive) {
++        persisted.autoLowPowerActive = true
++        queuePowerProfileCommand(["omarchy-powerprofiles-set", "--ephemeral", "battery", "power-saver"])
++      }
++      return
++    }
++    queuePowerProfileCommand(["omarchy-powerprofiles-set", UPower.onBattery ? "battery" : "ac"])
+   }
+
+   function runPendingPowerProfile() {
+-    powerProfileProcess.command = ["omarchy-powerprofiles-set", pendingPowerSource]
+-    pendingPowerSource = ""
++    if (pendingPowerArgs.length === 0) return
++    powerProfileProcess.command = pendingPowerArgs
++    pendingPowerArgs = []
+     powerProfileProcess.running = true
+   }
+
+@@ -177,7 +204,7 @@
+   Process {
+     id: powerProfileProcess
+     onExited: {
+-      if (root.pendingPowerSource !== "") root.runPendingPowerProfile()
++      if (root.pendingPowerArgs.length > 0) root.runPendingPowerProfile()
+       root.refreshPowerProfile()
+     }
+   }
+@@ -189,7 +216,7 @@
+     // interpreter for it trips a CPython 3.14 shutdown race
+     // (python/cpython#124619): the GLib D-Bus worker thread re-enters the
+     // interpreter after finalization and the process dies with SIGSEGV.
+-    command: ["busctl", "--json=short", "get-property", "net.hadess.PowerProfiles", "/net/hadess/PowerProfiles", "net.hadess.PowerProfiles", "ActiveProfile"]
++    command: ["omarchy-powerprofiles-list", "--active-state"]
+     stdout: StdioCollector {
+       waitForEnd: true
+       onStreamFinished: root.activePowerProfile = BatteryModel.profileAfterRead(root.activePowerProfile, text, root.powerProfileReadSignals, root.powerProfileSignals)
+@@ -203,8 +230,7 @@
+   Connections {
+     target: PowerProfiles
+     function onProfileChanged() {
+-      root.powerProfileSignals++
+-      root.activePowerProfile = root.profileName(PowerProfiles.profile)
++      root.refreshPowerProfile()
+     }
+   }
+
+@@ -233,8 +259,9 @@
+       var wasOnBattery = root.lastOnBattery
+       root.lastOnBattery = UPower.onBattery
+       root.recordUsage(true)
++      if (!UPower.onBattery) persisted.autoLowPowerActive = false
++      root.applyPowerProfile()
+       root.checkBattery()
+-      root.applyPowerProfile()
+       root.refreshPowerProfile()
+       if (root.topUpOnce) {
+         if (!wasOnBattery && UPower.onBattery) topUpRearmDebounce.restart()
+@@ -252,10 +279,13 @@
+     function onPercentageChanged() {
+       root.checkTopUpOnceRearm()
+       root.recordUsage(false)
++      root.checkBattery()
+     }
+   }
+
+   Component.onCompleted: {
++    root.applyPowerProfile()
++    root.checkBattery()
+     root.refreshPowerProfile()
+     root.checkTopUpOnceRearm()
+   }
+--- a/shell/plugins/services/battery/BatteryModel.js
++++ b/shell/plugins/services/battery/BatteryModel.js
+@@ -22,13 +22,21 @@
+ }
+
+ function parseActiveProfile(text) {
+-  // busctl --json=short prints {"type":"s","data":"balanced"}; an empty or
+-  // malformed reply (daemon not running) reads as no active profile.
+-  try {
+-    return String(JSON.parse(text).data || "").trim()
+-  } catch (e) {
+-    return ""
++  var raw = String(text || "").trim()
++  if (!raw) return ""
++  if (raw.charAt(0) === "{") {
++    try {
++      return String(JSON.parse(raw).data || "").trim()
++    } catch (e) {
++      return ""
++    }
+   }
++  var lines = raw.split("\n")
++  for (var i = 0; i < lines.length; i++) {
++    var parts = lines[i].trim().split("\t")
++    if (parts[1] === "1") return parts[0]
++  }
++  return ""
+ }
+
+ function profileAfterRead(current, replyText, signalsAtStart, signalsNow) {
+--- a/bin/omarchy-battery-limit
++++ b/bin/omarchy-battery-limit
+@@ -24,6 +24,37 @@
+   shell_output=true
+ elif (( $# > 1 )); then
+   usage
++fi
++
++# macsmc exposes the actual configurable threshold. UPower may report
++# its generic 80% default even when the daily limit is 90%.
++if [[ -r $power_supply_path/macsmc-battery/charge_control_end_threshold ]]; then
++  read -r current daily writable < <(omarchy-battery-charge-limit get)
++  state=off
++  if (( current < 100 )); then state=on; daily=$current
++  elif [[ -f $once_file ]]; then state=once; fi
++  case "$action" in
++    status)
++      if [[ $shell_output == true ]]; then
++        printf 'state\t%s\nsupported\t1\nmode\tthreshold\nend\t%s\n' "$state" "$daily"
++      else
++        echo "$state"
++      fi
++      exit 0 ;;
++    toggle) if [[ $state == off ]]; then action=on; else action=off; fi ;;
++    on|off|once) ;;
++    *) usage ;;
++  esac
++  if [[ $action == on ]]; then omarchy-battery-charge-limit daily
++  else omarchy-battery-charge-limit full; fi
++  if [[ $action == once ]]; then
++    mkdir -p "$state_dir"
++    date +%s > "$once_file"
++  else
++    rm -f "$once_file"
++  fi
++  omarchy-shell -q battery refreshChargeLimit >/dev/null 2>&1 || true
++  exit 0
+ fi
+
+ upower_prop() {
+--- a/bin/omarchy-battery-status
++++ b/bin/omarchy-battery-status
+@@ -281,6 +281,11 @@
+     fi
+
+     limit_end=$upower_threshold_end
++    if [[ -r $power_supply_path/macsmc-battery/charge_control_end_threshold ]]; then
++      read -r current daily writable < <(omarchy-battery-charge-limit get)
++      limit_end=$daily
++      if (( current < 100 )); then limit_end=$current; fi
++    fi
+     [[ -n $limit_end ]] || limit_end=$threshold_end
+     if [[ -z $limit_end && $limit_mode == "threshold" ]]; then
+       limit_end=80

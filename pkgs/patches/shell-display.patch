@@ -1,0 +1,343 @@
+--- a/shell/plugins/panels/monitor/Panel.qml
++++ b/shell/plugins/panels/monitor/Panel.qml
+@@ -187,9 +187,14 @@
+     return entry && entry.builtIn ? "󰌢" : "󰍹"
+   }
+
++  property int kbdBrightness: -1
++  property int lastNonZeroKbdBrightness: 50
++  property int pendingKbdBrightness: 0
++  property bool kbdBrightnessSetQueued: false
++
+   // A lone slider, held at the -1 sentinel.
+   function isSliderSection(section) {
+-    return section === "textsize" || section === "brightness"
++    return section === "textsize" || section === "brightness" || section === "kbdbacklight"
+   }
+
+   // A display's brightness percent, or -1 when it can't be controlled.
+@@ -235,6 +240,7 @@
+     var list = []
+     if (segments.length > 1) list.push("displays")
+     if (currentBrightness >= 0) list.push("brightness")
++    if (kbdBrightness >= 0) list.push("kbdbacklight")
+     list.push("textsize")
+     if (current && current.scales.length > 0) list.push("scale")
+     if (current && current.resolutions.length > 0) list.push("resolution")
+@@ -287,6 +293,8 @@
+   function moveCursorH(delta) {
+     if (focusSection === "brightness") {
+       if (current) adjustBrightness(current.name, delta * 5)
++    } else if (focusSection === "kbdbacklight") {
++      adjustKbdBrightness(delta * 5)
+     } else if (focusSection === "textsize") {
+       adjustTextSize(delta)
+     } else if (focusSection === "displays") {
+@@ -376,8 +384,47 @@
+     function hide() { root.close() }
+   }
+
++  function clampKbdBrightness(value) {
++    return Math.max(0, Math.min(100, Math.round(Number(value) || 0)))
++  }
++
++  function setKbdBrightness(value) {
++    var percent = clampKbdBrightness(value)
++    if (percent > 0) root.lastNonZeroKbdBrightness = percent
++    root.kbdBrightness = percent
++    root.pendingKbdBrightness = percent
++    if (setKbdBrightnessProc.running) {
++      root.kbdBrightnessSetQueued = true
++      return
++    }
++    root.kbdBrightnessSetQueued = false
++    setKbdBrightnessProc.command = ["omarchy-brightness-keyboard", "--no-osd", percent + "%"]
++    setKbdBrightnessProc.running = true
++  }
++
++  function previewKbdBrightness(value) {
++    var percent = clampKbdBrightness(value)
++    if (percent > 0) root.lastNonZeroKbdBrightness = percent
++    root.kbdBrightness = percent
++    root.pendingKbdBrightness = percent
++    kbdBrightnessDebounce.restart()
++  }
++
++  function adjustKbdBrightness(delta) {
++    if (root.kbdBrightness < 0) return
++    setKbdBrightness(root.kbdBrightness + delta)
++  }
++
++  function toggleKbdBrightness() {
++    if (root.kbdBrightness < 0) return
++    if (root.kbdBrightness > 0) setKbdBrightness(0)
++    else setKbdBrightness(root.lastNonZeroKbdBrightness > 0 ? root.lastNonZeroKbdBrightness : 50)
++  }
++
+   function refresh() {
+     if (!stateProc.running) stateProc.running = true
++    if (!kbdStateProc.running && !setKbdBrightnessProc.running && !kbdBrightnessDebounce.running)
++      kbdStateProc.running = true
+   }
+
+   // The focused display's brightness, for the bar icon's wheel and IPC.
+@@ -395,7 +442,7 @@
+   }
+
+   function setDisplayBrightness(name, value) {
+-    var percent = Model.clampBrightness(value)
++    var percent = value === 0 ? 0 : Model.clampBrightness(value)
+     showBrightness(name, percent)
+     root.pendingBrightnessMonitor = name
+     root.pendingBrightnessPercent = percent
+@@ -411,7 +458,7 @@
+   }
+
+   function previewBrightness(name, value) {
+-    var percent = Model.clampBrightness(value)
++    var percent = value === 0 ? 0 : Model.clampBrightness(value)
+     showBrightness(name, percent)
+     root.pendingBrightnessMonitor = name
+     root.pendingBrightnessPercent = percent
+@@ -756,6 +803,43 @@
+       if (running) return
+       if (root.brightnessSetQueued) {
+         root.setDisplayBrightness(root.pendingBrightnessMonitor, root.pendingBrightnessPercent)
++      }
++    }
++  }
++
++  Process {
++    id: kbdStateProc
++    command: ["omarchy-brightness-keyboard", "get"]
++    stdout: StdioCollector {
++      waitForEnd: true
++      onStreamFinished: {
++        var raw = String(text || "").trim()
++        if (raw === "" || isNaN(parseInt(raw, 10))) {
++          root.kbdBrightness = -1
++        } else {
++          var pct = Math.max(0, Math.min(100, parseInt(raw, 10)))
++          if (pct > 0) root.lastNonZeroKbdBrightness = pct
++          if (!setKbdBrightnessProc.running && !kbdBrightnessDebounce.running)
++            root.kbdBrightness = pct
++        }
++      }
++    }
++  }
++
++  Timer {
++    id: kbdBrightnessDebounce
++    interval: 120
++    repeat: false
++    onTriggered: root.setKbdBrightness(root.pendingKbdBrightness)
++  }
++
++  Process {
++    id: setKbdBrightnessProc
++    stdout: StdioCollector { waitForEnd: true }
++    onRunningChanged: {
++      if (running) return
++      if (root.kbdBrightnessSetQueued) {
++        root.setKbdBrightness(root.pendingKbdBrightness)
+       }
+     }
+   }
+@@ -1065,10 +1149,10 @@
+                 anchors.fill: parent
+                 anchors.leftMargin: Style.space(6)
+                 anchors.rightMargin: Style.space(6)
+-                minimum: 1
++                minimum: 0
+                 maximum: 100
+                 step: 1
+-                value: Math.max(1, root.currentBrightness)
++                value: Math.max(0, root.currentBrightness)
+                 integer: true
+                 onMoved: function(v) { if (root.current) root.previewBrightness(root.current.name, v) }
+                 onReleased: function(v) {
+@@ -1079,6 +1163,78 @@
+
+               HoverHandler {
+                 onHoveredChanged: if (hovered) root.pointAt("brightness", -1)
++              }
++            }
++          }
++
++          // ---------- Keyboard backlight ----------
++          PanelSeparator {
++            visible: root.kbdBrightness >= 0
++            foreground: root.bar.foreground
++          }
++
++          Column {
++            visible: root.kbdBrightness >= 0
++            width: parent.width
++            spacing: Style.space(6)
++
++            Item {
++              width: parent.width
++              implicitHeight: Math.max(kbdBrightnessHeader.implicitHeight, kbdBrightnessPercent.implicitHeight)
++
++              PanelSectionHeader {
++                id: kbdBrightnessHeader
++                text: "KEYBOARD BACKLIGHT"
++                foreground: root.bar.foreground
++                fontFamily: root.bar.fontFamily
++                anchors.left: parent.left
++                anchors.verticalCenter: parent.verticalCenter
++              }
++
++              Text {
++                id: kbdBrightnessPercent
++                textFormat: Text.PlainText
++                text: Commons.I18n.formatNumber(Math.round(kbdBrightnessSlider.dragging ? kbdBrightnessSlider.liveValue : Math.max(0, root.kbdBrightness))) + "%"
++                color: Qt.darker(root.bar.foreground, 1.4)
++                font.family: root.bar.fontFamily
++                font.pixelSize: Style.font.caption
++                font.bold: true
++                anchors.right: parent.right
++                anchors.rightMargin: Style.space(6)
++                anchors.verticalCenter: parent.verticalCenter
++              }
++            }
++
++            CursorSurface {
++              id: kbdBrightnessRow
++              width: parent.width
++              height: kbdBrightnessSlider.implicitHeight + Style.spacing.controlGap
++              hasCursor: root.cursorActive && root.focusSection === "kbdbacklight" && root.selectedIndex === -1
++              onHasCursorChanged: if (hasCursor) root.ensureCursorVisible(kbdBrightnessRow)
++              foreground: root.bar.foreground
++              outline: true
++
++              PanelSlider {
++                id: kbdBrightnessSlider
++                bar: root.bar
++                anchors.fill: parent
++                anchors.leftMargin: Style.space(6)
++                anchors.rightMargin: Style.space(6)
++                minimum: 0
++                maximum: 100
++                step: 1
++                value: Math.max(0, root.kbdBrightness)
++                integer: true
++                onMoved: function(v) { root.previewKbdBrightness(v) }
++                onReleased: function(v) {
++                  kbdBrightnessDebounce.stop()
++                  root.setKbdBrightness(v)
++                }
++                onRightClicked: root.toggleKbdBrightness()
++              }
++
++              HoverHandler {
++                onHoveredChanged: if (hovered) root.pointAt("kbdbacklight", -1)
+               }
+             }
+           }
+--- a/shell/services/BrightnessKeys.qml
++++ b/shell/services/BrightnessKeys.qml
+@@ -22,6 +22,7 @@
+   property string device: ""
+   property int maxBrightness: 0
+   readonly property string devicePath: device ? "/sys/class/backlight/" + device : ""
++  property bool panelBlanked: false
+
+   onDeviceChanged: maxBrightness = 0
+
+@@ -56,8 +57,18 @@
+       return false
+     }
+     var current = Math.round(100 * level / max)
++    var target = BrightnessModel.brightnessKeyTarget(action, current)
+
+-    setProc.command = ["brightnessctl", "-q", "-d", device, "set", BrightnessModel.brightnessKeyTarget(action, current) + "%"]
++    if (action === "lower" && current <= 0 && root.panelBlanked) return true
++    if (target <= 0) {
++      root.panelBlanked = true
++      setProc.command = ["omarchy-brightness-display", "--no-osd", "--monitor", name, "0%"]
++    } else if (current <= 0 || root.panelBlanked) {
++      root.panelBlanked = false
++      setProc.command = ["omarchy-brightness-display", "--no-osd", "--monitor", name, target + "%"]
++    } else {
++      setProc.command = ["brightnessctl", "-q", "-d", device, "set", target + "%"]
++    }
+     setProc.running = true
+     return true
+   }
+@@ -112,7 +123,10 @@
+
+   Process {
+     id: setProc
+-    onExited: root.showOsd()
++    onExited: {
++      if (!root.panelBlanked) root.showOsd()
++      if (!deviceProc.running) deviceProc.running = true
++    }
+   }
+
+   Process {
+--- a/shell/services/BrightnessModel.js
++++ b/shell/services/BrightnessModel.js
+@@ -2,7 +2,7 @@
+ // 5%, otherwise 5%, kept between 1% and 100%.
+ function brightnessKeyTarget(action, current) {
+   if (action === "raise") return Math.min(current < 5 ? current + 1 : current + 5, 100)
+-  return Math.max(current <= 5 ? current - 1 : current - 5, 1)
++  return Math.max(current <= 5 ? current - 1 : current - 5, 0)
+ }
+
+ if (typeof module !== "undefined") {
+--- a/bin/omarchy-brightness-display
++++ b/bin/omarchy-brightness-display
+@@ -105,6 +105,15 @@
+   # Skip the dispatch when every active display is already lit: a redundant
+   # DPMS enable right after system resume forces another modeset, which blanks
+   # the panel for a beat (visible flash at the unlock screen).
++  rm -f "${XDG_RUNTIME_DIR:-/tmp}/omarchy-brightness-zero"
++  hyprctl eval 'hl.config({ misc = { key_press_enables_dpms = true, mouse_move_enables_dpms = true } })' >/dev/null 2>&1 || true
++  wake_dev="$(omarchy-hw-display 2>/dev/null || true)"
++  if [[ -n $wake_dev ]]; then
++    wake_pct="$(backlight_brightness "$wake_dev" 2>/dev/null || echo 5)"
++    if (( ${wake_pct:-5} <= 0 )); then
++      brightnessctl -q -d "$wake_dev" set 5% >/dev/null 2>&1 || true
++    fi
++  fi
+   hyprctl monitors -j 2>/dev/null | jq -e '[.[] | select(.disabled == false)] | length > 0 and all(.dpmsStatus)' >/dev/null 2>&1 && exit 0
+   hyprctl dispatch 'hl.dsp.dpms({ action = "enable" })' >/dev/null 2>&1
+   exit 0
+@@ -151,7 +160,7 @@
+       (( target = current - 5 ))
+     fi
+
+-    (( target < 1 )) && target=1
++    (( target < 0 )) && target=0
+     step="$target%"
+   fi
+
+@@ -159,9 +168,21 @@
+   # from `-m` output rather than calling brightnessctl a second time.
+   set_out=$(brightnessctl -d "$device" -m set "$step" 2>/dev/null)
+
+-  # Show the new brightness in OSD
+-  if (( !no_osd )); then
+-    new_percent=$(parse_brightnessctl_percent "$set_out") || new_percent=$(backlight_brightness "$device")
+-    omarchy-osd -i brightness -p "$new_percent"
++  new_pct=$(parse_brightnessctl_percent "$set_out") || new_pct=$(backlight_brightness "$device")
++  target_mon="${monitor:-$(omarchy-hyprland-monitor-laptop 2>/dev/null || true)}"
++  if (( ${new_pct:-1} <= 0 )); then
++    printf '%s\n' "$target_mon" > "${XDG_RUNTIME_DIR:-/tmp}/omarchy-brightness-zero"
++    hyprctl eval 'hl.config({ misc = { key_press_enables_dpms = false, mouse_move_enables_dpms = false } })' >/dev/null 2>&1 || true
++    [[ -n $target_mon ]] && hyprctl dispatch "hl.dsp.dpms({ action = \"disable\", monitor = \"$target_mon\" })" >/dev/null 2>&1 || true
++  else
++    if [[ -f "${XDG_RUNTIME_DIR:-/tmp}/omarchy-brightness-zero" ]]; then
++      rm -f "${XDG_RUNTIME_DIR:-/tmp}/omarchy-brightness-zero"
++      [[ -n $target_mon ]] && hyprctl dispatch "hl.dsp.dpms({ action = \"enable\", monitor = \"$target_mon\" })" >/dev/null 2>&1 || true
++      hyprctl eval 'hl.config({ misc = { key_press_enables_dpms = true, mouse_move_enables_dpms = true } })' >/dev/null 2>&1 || true
++    elif [[ -n $target_mon ]]; then
++      hyprctl monitors -j 2>/dev/null | jq -e --arg m "$target_mon" '.[] | select(.name == $m) | .dpmsStatus == true' >/dev/null 2>&1 \
++        || hyprctl dispatch "hl.dsp.dpms({ action = \"enable\", monitor = \"$target_mon\" })" >/dev/null 2>&1 || true
++    fi
++    (( no_osd )) || omarchy-osd -i brightness -p "$new_pct"
+   fi
+ fi

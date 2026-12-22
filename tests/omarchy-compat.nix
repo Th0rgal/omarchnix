@@ -174,6 +174,8 @@ pkgs.testers.runNixOSTest {
         plugins_raw = workstation.succeed(as_thomas("omarchnix plugin list --json")).strip()
         plugins = json.loads(plugins_raw)
         plugin_ids = {p["id"]: p for p in plugins}
+        assert "omarchy.agents" not in plugin_ids
+        assert workstation.succeed(as_thomas("omarchy-shell notifications approvalsAllowed")).strip() == "yes"
         assert "omarchy.bar" in plugin_ids, f"expected built-in omarchy.bar in {list(plugin_ids)}"
         assert "dizziee.opencode-model-usage" in plugin_ids, f"expected locked plugin in {list(plugin_ids)}"
         assert plugin_ids["dizziee.opencode-model-usage"]["enabled"] is True, (

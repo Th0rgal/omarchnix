@@ -22,13 +22,13 @@ let
     inherit pkgs;
   };
   orb-dev = pkgs.callPackage ../../pkgs/orb-dev.nix { };
-  orb-agent-sync = pkgs.callPackage ../../pkgs/orb-agent-sync.nix { };
+  orb-approvals = pkgs.callPackage ../../pkgs/orb-approvals.nix { };
   bundle = pkgs.symlinkJoin {
     name = "omarchnix-public-prebuild";
     paths = [
       touchid-monitor
       omarchnix-reaper
-      orb-agent-sync
+      orb-approvals
     ];
     meta = {
       description = "Redistributable first-party Omarchnix utilities prebuilt for https://nix.lean.ci";
@@ -43,7 +43,7 @@ in
     app-nap
     omarchnix-reaper
     orb-dev
-    orb-agent-sync
+    orb-approvals
     ;
   default = bundle;
 }

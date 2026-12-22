@@ -5,14 +5,6 @@
   marketplaceSrc ? null,
 }:
 let
-  # These plugins have local UI/IPC patches against the November interfaces.
-  # Migrate each group with its companion scripts and regression tests.
-  compat = pkgs.fetchFromGitHub {
-    owner = "omacom";
-    repo = "omarchy";
-    rev = "6194f4606c585da8b839b87df9120b7d796afedf";
-    hash = "sha256-6GIMRXFOa0YAyZRO71oOtTY4mRWAvK/oRBtfM4llfBo=";
-  };
   omarchyPython = pkgs.python3.withPackages (ps: [ ps.pygobject3 ]);
   omarchyTesseract = pkgs.tesseract.override { enableLanguages = [ "eng" ]; };
 
@@ -94,10 +86,6 @@ let
     pkgs.zbar
   ];
 
-  patchAgentsPy = pkgs.writeText "patch-omarchy-agents.py" (
-    builtins.readFile ./omarchy-shell/patch-agents.py
-  );
-
   patchPortraitBarPy = pkgs.writeText "patch-omarchy-portrait-bar.py" (
     builtins.readFile ./omarchy-shell/patch-portrait-bar.py
   );
@@ -108,18 +96,6 @@ let
 
   patchMonitorSettingsPy = pkgs.writeText "patch-omarchy-monitor-settings.py" (
     builtins.readFile ./omarchy-shell/patch-monitor-settings.py
-  );
-
-  patchOrbDecisionDeckPy = pkgs.writeText "patch-omarchy-orb-decision-deck.py" (
-    builtins.readFile ./omarchy-shell/patch-orb-decision-deck.py
-  );
-
-  patchNotificationsClearAllPy = pkgs.writeText "patch-omarchy-notifications-clear-all.py" (
-    builtins.readFile ./omarchy-shell/patch-notifications-clear-all.py
-  );
-
-  patchNetworkCaptivePortalPy = pkgs.writeText "patch-omarchy-network-captive-portal.py" (
-    builtins.readFile ./omarchy-shell/patch-network-captive-portal.py
   );
 
   patchAppLibraryDebouncePy = pkgs.writeText "patch-applibrary-debounce.py" (
@@ -143,14 +119,12 @@ let
         cp -r --no-preserve=mode "${omarchySrc}/config" "$out/config"
         cp -r --no-preserve=mode "${omarchySrc}/default" "$out/default"
         cp -r --no-preserve=mode "${omarchySrc}/bin" "$out/bin"
-        for part in shell/plugins/{agents,notifications,panels/{audio,network,power,monitor},services/{battery,media}} shell/services/Brightness{Keys.qml,Model.js} bin/omarchy-brightness-display \
-          bin/omarchy-{agent,agent-local,agent-account-{add,rename,use,mode},agent-prompt,battery-status,network-captive-portal,audio-output-{sink,volume}}; do
-          rm -rf "$out/$part"
-          cp -r --no-preserve=mode "${compat}/$part" "$out/$part"
-        done
-        # Usage scripts import the Python API bundled with the agents plugin.
-        rm -f "$out"/bin/omarchy-agent-usage-*
-        cp --no-preserve=mode "${compat}"/bin/omarchy-agent-usage-* "$out/bin/"
+        # Model launchers share icons with the upstream quota panel.
+        mv "$out/shell/plugins/agents/assets" "$out/model-icons"
+        sed -i 's|shell/plugins/agents/assets|model-icons|g' "$out/bin/omarchy-agent-logo" "$out/bin/omarchy-models-launchers"
+        rm -r "$out/shell/plugins/agents"
+        rm "$out"/bin/omarchy-agent-usage-* "$out/bin/omarchy-agent-account-add"
+        patch --fuzz=0 -p1 -d "$out" < ${./patches/shell-no-collectors.patch}
         if [ -d "${omarchySrc}/install/helpers" ]; then
           mkdir -p "$out/install"
           cp -r --no-preserve=mode "${omarchySrc}/install/helpers" "$out/install/helpers"
@@ -221,33 +195,21 @@ let
         substituteInPlace "$out/shell/Ui/PanelHero.qml" \
           --replace-fail $'        color: root.foreground\n        font.family: root.fontFamily\n        font.pixelSize: Style.font.title\n        font.bold: true' $'        color: root.foreground\n        font.family: Style.font.menuFamily\n        font.pixelSize: Style.font.heroTitle\n        font.weight: Font.DemiBold'
 
-        substituteInPlace "$out/shell/plugins/panels/audio/Panel.qml" \
-          --replace-fail $'                text: Commons.I18n.t("audio.title")\n                textFormat: Text.PlainText\n                color: root.bar.foreground\n                font.family: root.bar.fontFamily\n                font.pixelSize: Style.font.title\n                font.bold: true' $'                text: Commons.I18n.t("audio.title")\n                textFormat: Text.PlainText\n                color: root.bar.foreground\n                font.family: Style.font.menuFamily\n                font.pixelSize: Style.font.heroTitle\n                font.weight: Font.DemiBold' \
-          --replace-fail '  property var sourceAvailability: ({})' $'  property var sourceAvailability: ({})\n  property bool sourceAvailabilityLoaded: false' \
-          --replace-fail $'  readonly property var rawAudioSources: {\n    var list = candidateSources.slice()\n    if (source && list.indexOf(source) < 0) list.unshift(source)\n    return list\n  }' $'  readonly property var rawAudioSources: {\n    var list = []\n    for (var i = 0; i < candidateSources.length; i++)\n      if (sourceAvailable(candidateSources[i])) list.push(candidateSources[i])\n    if (source && list.indexOf(source) < 0) list.unshift(source)\n    return list\n  }' \
-          --replace-fail $'  function updateSinkAvailability(raw) {\n    sinkAvailability = Model.parseSinkAvailability(raw)\n    sinkAvailabilityLoaded = true\n  }' $'  function updateSinkAvailability(raw) {\n    sinkAvailability = Model.parseSinkAvailability(raw)\n    sinkAvailabilityLoaded = true\n  }\n\n  function sourceAvailable(node) {\n    if (!node || !node.name || !sourceAvailabilityLoaded) return true\n    var name = String(node.name)\n    return sourceAvailability[name] !== false\n  }\n\n  function updateSourceAvailability(raw) {\n    sourceAvailability = Model.parseSinkAvailability(raw)\n    sourceAvailabilityLoaded = true\n  }' \
-          --replace-fail 'onStreamFinished: root.sourceAvailability = Model.parseSinkAvailability(text)' 'onStreamFinished: root.updateSourceAvailability(text)'
+        patch --fuzz=0 -p1 -d "$out" < ${./patches/shell-notifications.patch}
+        patch --fuzz=0 -p1 -d "$out" < ${./patches/shell-battery.patch}
+        patch --fuzz=0 -p1 -d "$out" < ${./patches/shell-audio.patch}
+        patch --fuzz=0 -p1 -d "$out" < ${./patches/shell-display.patch}
 
         substituteInPlace "$out/shell/plugins/panels/bluetooth/Panel.qml" \
           --replace-fail $'              text: Commons.I18n.t("bluetooth.title")\n              textFormat: Text.PlainText\n              color: root.bar.foreground\n              font.family: root.bar.fontFamily\n              font.pixelSize: Style.font.title\n              font.bold: true' $'              text: Commons.I18n.t("bluetooth.title")\n              textFormat: Text.PlainText\n              color: root.bar.foreground\n              font.family: Style.font.menuFamily\n              font.pixelSize: Style.font.heroTitle\n              font.weight: Font.DemiBold'
-
-        substituteInPlace "$out/shell/plugins/panels/network/Panel.qml" \
-          --replace-fail $'            text: heroSsid.detail !== "" ? heroSsid.title + " (" + heroSsid.detail + ")" : heroSsid.title\n            color: root.bar.foreground\n            font.family: root.bar.fontFamily\n            font.pixelSize: Style.font.title\n            font.bold: true' $'            text: heroSsid.detail !== "" ? heroSsid.title + " (" + heroSsid.detail + ")" : heroSsid.title\n            color: root.bar.foreground\n            font.family: Style.font.menuFamily\n            font.pixelSize: Style.font.heroTitle\n            font.weight: Font.DemiBold'
-
-        substituteInPlace "$out/shell/plugins/panels/power/Panel.qml" \
-          --replace-fail $'              text: Commons.I18n.t("power.battery")\n              textFormat: Text.PlainText\n              color: root.bar.foreground\n              font.family: root.bar.fontFamily\n              font.pixelSize: Style.font.title\n              font.bold: true' $'              text: Commons.I18n.t("power.battery")\n              textFormat: Text.PlainText\n              color: root.bar.foreground\n              font.family: Style.font.menuFamily\n              font.pixelSize: Style.font.heroTitle\n              font.weight: Font.DemiBold' \
-          --replace-fail $'            id: heroPercent\n            textFormat: Text.PlainText\n            text: root.reading(root.batteryInfo.percentage) || "—"\n            color: root.bar.foreground\n            font.family: root.bar.fontFamily\n            font.pixelSize: Style.font.displayLarge\n            font.bold: true' $'            id: heroPercent\n            textFormat: Text.PlainText\n            text: root.reading(root.batteryInfo.percentage) || "—"\n            color: root.bar.foreground\n            font.family: Style.font.menuFamily\n            font.pixelSize: Style.font.displayLarge\n            font.weight: Font.DemiBold'
-
-        substituteInPlace "$out/shell/plugins/panels/monitor/Panel.qml" \
-          --replace-fail $'                text: root.current ? root.current.title : Commons.I18n.t("monitor.display")\n                textFormat: Text.PlainText\n                color: root.bar.foreground\n                font.family: root.bar.fontFamily\n                font.pixelSize: Style.font.title\n                font.bold: true' $'                text: root.current ? root.current.title : Commons.I18n.t("monitor.display")\n                textFormat: Text.PlainText\n                color: root.bar.foreground\n                font.family: Style.font.menuFamily\n                font.pixelSize: Style.font.heroTitle\n                font.weight: Font.DemiBold'
 
         # Display panel: dragging or ctrl+arrows in the layout map only stages an
         # arrangement; Apply / Enter sends it to the displays, Cancel / Esc drops it.
         install -Dm755 ${./omarchy-shell/wifi-password.py} "$out/bin/omarchnix-wifi-password"
         install -Dm755 ${./omarchy-shell/captive-portal.py} "$out/bin/omarchnix-captive-portal"
-        patch -p1 -d "$out/shell/plugins/panels/network" < ${./patches/omarchy-shell-wifi-password.patch}
+        patch --no-backup-if-mismatch --fuzz=0 -p1 -d "$out/shell/plugins/panels/network" < ${./patches/omarchy-shell-wifi-password.patch}
 
-        patch -p1 -d "$out/shell/plugins/panels/monitor" < ${./patches/omarchy-shell-monitor-layout-confirm.patch}
+        patch --no-backup-if-mismatch --fuzz=0 -p1 -d "$out/shell/plugins/panels/monitor" < ${./patches/omarchy-shell-monitor-layout-confirm.patch}
 
         substituteInPlace "$out/bin/omarchy-theme-set-browser" \
           --replace-fail 'omarchy-theme-set-browser-policy "''${THEME_HEX_COLOR#\#}" <&0 &' 'if [ "''${saw_any}" = "true" ]; then omarchy-theme-set-browser-policy "''${THEME_HEX_COLOR#\#}" <&0 & policy_pid=$!; else policy_pid=""; fi' \
@@ -486,21 +448,18 @@ let
           --with "$out_file"
         EOF
 
-        for f in "$out"/bin/* "$out/default/input-methods/typing_setup.py"; do
+        for f in "$out"/bin/* "$out/default/input-methods/typing_setup.py" "$out/shell/plugins/services/idle/Service.qml"; do
           [ -f "$f" ] || continue
           sed -i 's|/usr/bin/python3|${omarchyPython}/bin/python3|g' "$f"
         done
 
-        # Allow declarative agent backends (e.g. `orb-agent-sync`) to intercept
-        # `omarchy-agent*` calls inside Quickshell's wrapped PATH while keeping
-        # `_OMARCHY_SKIP_AGENT_OVERRIDE=1` fallback to upstream scripts.
-        ${omarchyPython}/bin/python3 "${patchAgentsPy}" "$out"
+        ${omarchyPython}/bin/python3 ${./omarchy-shell/patch-lock.py} "$out"
+        ${omarchyPython}/bin/python3 ${./omarchy-shell/patch-glass.py} "$out"
+        ${omarchyPython}/bin/python3 ${./omarchy-shell/patch-power-menu.py} "$out"
         ${omarchyPython}/bin/python3 "${patchPortraitBarPy}" "$out"
         ${omarchyPython}/bin/python3 "${patchNotchBarPy}" "$out"
         ${omarchyPython}/bin/python3 "${patchMonitorSettingsPy}" "$out"
-        ${omarchyPython}/bin/python3 "${patchOrbDecisionDeckPy}" "$out"
-        ${omarchyPython}/bin/python3 "${patchNotificationsClearAllPy}" "$out"
-        ${omarchyPython}/bin/python3 "${patchNetworkCaptivePortalPy}" "$out"
+        ${omarchyPython}/bin/python3 ${./omarchy-shell/patch-orb-indicator.py} "$out"
         ${omarchyPython}/bin/python3 "${patchAppLibraryDebouncePy}" "$out"
 
         find "$out/shell" -type f -name '*.sh' -exec chmod +x {} +

@@ -1,0 +1,61 @@
+--- a/bin/omarchy-agent-account-use
++++ b/bin/omarchy-agent-account-use
+@@ -50,13 +50,11 @@
+     echo "$name now uses $active."
+     omarchy-notification-send -g 󰚩 --image "$(omarchy-agent-logo "$1")" "$(omarchy-i18n agents.newSessionsUse "$name" "$label")"
+   fi
+-  omarchy-agent-usage-update --limits-only "$1" >/dev/null 2>&1 &
+ elif [[ $seated == "true" ]]; then
+   # The login moved into the home every session runs in, so running sessions
+   # pick it up on their next message.
+   echo "$name sessions now use $active, running ones included."
+   omarchy-notification-send -g 󰚩 --image "$(omarchy-agent-logo "$1")" "$(omarchy-i18n agents.sessionsUse "$name" "$label")" "$(omarchy-i18n agents.runningFollow)"
+-  omarchy-agent-usage-update --limits-only "$1" >/dev/null 2>&1 &
+ else
+   echo "New $name sessions now use $active. Running sessions stay on $running."
+   holders=$(jq -r '.holders | map(tostring) | join(" ")' <<<"$result")
+@@ -68,5 +66,4 @@
+   # The headline leaves out the plan, so it stays on one line.
+   omarchy-notification-send -g 󰚩 --image "$(omarchy-agent-logo "$1")" "$(omarchy-i18n agents.newSessionsUse "$name" "$label")" "$(omarchy-i18n agents.runningStayOn "$running")"
+   # The usage record's own limits describe the active account.
+-  omarchy-agent-usage-update --limits-only "$1" >/dev/null 2>&1 &
+ fi
+--- a/bin/omarchy-agent-account-remove
++++ b/bin/omarchy-agent-account-remove
+@@ -113,4 +113,3 @@
+ [[ $hides == "false" ]] || omarchy-shell omarchy.agents showAgent "$provider" false >/dev/null 2>&1
+ echo "Forgot $name."
+ # The panel reads which sign-ins exist from the usage record.
+-omarchy-agent-usage-update --limits-only "$provider" >/dev/null 2>&1 &
+--- a/bin/omarchy-agent-account-rename
++++ b/bin/omarchy-agent-account-rename
+@@ -21,4 +21,3 @@
+ account=$(omarchy-agent-account-state rename "$@") || exit 1
+ echo "Renamed to $(jq -r .label <<<"$account"). Switch to it with: omarchy agent account use $1 $(jq -r .id <<<"$account")"
+ # The panel reads account names from the usage record.
+-omarchy-agent-usage-update --limits-only "$1" >/dev/null 2>&1 &
+--- a/bin/omarchy-agent-account-transfer
++++ b/bin/omarchy-agent-account-transfer
+@@ -410,19 +410,9 @@
+         raise accounts.AccountError("Account transfer stream is too large")
+       payload = json.loads(raw)
+       validate(payload)
+-      providers = []
+-      try:
+-        for provider, registry in payload["providers"].items():
+-          for result in import_provider(provider, registry, "--replace" in args):
+-            print(result, flush=True)
+-          providers.append(provider)
+-      finally:
+-        # Earlier providers remain committed if a later provider fails.
+-        if providers:
+-          try:
+-            subprocess.Popen(["omarchy-agent-usage-update", "--force", "--limits-only", *providers], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+-          except OSError as error:
+-            print(f"Accounts copied, but usage refresh could not start: {error}", file=sys.stderr)
++      for provider, registry in payload["providers"].items():
++        for result in import_provider(provider, registry, "--replace" in args):
++          print(result, flush=True)
+     else:
+       raise accounts.AccountError("Usage: omarchy-agent-account-transfer <capabilities|export|bundle|receiver-command|import> [--replace] [claude|codex|grok...]")
+   except (accounts.AccountError, OSError, ValueError, TypeError) as error:

@@ -704,7 +704,6 @@ in
         };
 
         programs.omarchnix.shell.trayWidgetIds = lib.mkDefault [
-          "omarchy.agents"
           "omarchy.monitor"
         ];
       })

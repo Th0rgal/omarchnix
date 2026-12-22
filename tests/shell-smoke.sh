@@ -6,10 +6,11 @@ tmp=$(mktemp -d)
 trap 'rc=$?; if (( rc )); then tail -40 "$tmp/out"; fi; rm -rf "$tmp"' EXIT
 ln -s "$(type -P false)" "$tmp/secret-tool"
 ln -s "$(type -P true)" "$tmp/omarchy-orb-agent"
+dbus_bin=$(realpath "$(command -v dbus-run-session)")
 env -i HOME="$tmp" XDG_RUNTIME_DIR="$tmp" PATH="$tmp:$pkg/bin:$PATH" \
   DBUS_SYSTEM_BUS_ADDRESS="unix:path=$tmp/no-bus" OMARCHY_PATH="$(realpath "$pkg/share/omarchy")" \
   WLR_BACKENDS=headless WLR_RENDERER=pixman WLR_LIBINPUT_NO_DEVICES=1 \
-  QT_QUICK_BACKEND=software QS_DISABLE_CRASH_HANDLER=1 dbus-run-session -- bash -eu <<'PROBE'
+  QT_QUICK_BACKEND=software QS_DISABLE_CRASH_HANDLER=1 dbus-run-session --config-file="${dbus_bin%/bin/*}/share/dbus-1/session.conf" -- bash -eu <<'PROBE'
 echo "output HEADLESS-1 resolution 1600x1000" >"$HOME/config"
 sway -c "$HOME/config" >"$HOME/server" 2>&1 & compositor=$!
 trap 'kill "$compositor" 2>/dev/null || true' EXIT

@@ -10,8 +10,13 @@ state=${XDG_STATE_HOME:-$HOME/.local/state}/omarchnix-prebuild
 mkdir -p "$state"
 exec 9>"$state/lock"
 flock -n 9 || exit 0
-args=("path:$root/nix/orb-prebuild#orb-desktop" --no-write-lock-file
+flake="path:$root/nix/orb-prebuild"
+args=(--no-write-lock-file
   --override-input orb "github:Th0rgal/orb/$rev"
   --override-input nixpkgs "github:NixOS/nixpkgs/$pkgs")
 echo "Prebuilding Orb $rev against nixpkgs $pkgs"
-nix build "${args[@]}" --max-jobs 0 --out-link "$state/orb-next" --print-out-paths
+# A cold remote UI build uploads the whole Node/pnpm closure. Keep that
+# short stage local. Root the native result until the desktop references it.
+nix build "$flake#orb-desktop-bins" "${args[@]}" --max-jobs 0 --out-link "$state/orb-native"
+nix build "$flake#orb-desktop" "${args[@]}" --builders "" --max-jobs 1 --cores 2 \
+  --out-link "$state/orb-next" --print-out-paths

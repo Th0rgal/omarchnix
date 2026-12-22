@@ -1,0 +1,72 @@
+--- a/shell/plugins/panels/power/Panel.qml
++++ b/shell/plugins/panels/power/Panel.qml
+@@ -1,4 +1,5 @@
+ import QtQuick
++import Quickshell
+ import Quickshell.Io
+ import Quickshell.Services.UPower
+ import qs.Commons
+@@ -321,7 +322,34 @@
+     function togglePercentage() { root.togglePercentage() }
+   }
+
++  property var energy: null
++  Timer {
++    running: root.opened && Quickshell.env("M2AIR_TELEMETRY") === "1"
++    interval: 10000
++    triggeredOnStart: true
++    repeat: true
++    onTriggered: if (!energyRead.running) energyRead.running = true
++  }
++  Process {
++    id: energyRead
++    command: ["m2air-power", "panel"]
++    stdout: StdioCollector {
++      onStreamFinished: {
++        try {
++          const value = JSON.parse(text)
++          root.energy = value.age !== null && value.age <= 90 && value.watts !== null ? value : null
++        } catch (_) { root.energy = null }
++      }
++    }
++    onExited: function(code) { if (code !== 0) root.energy = null }
++  }
++  Process {
++    id: energyOpen
++    command: ["m2air-power", "dashboard", "--open"]
++  }
++
+   onOpenedChanged: {
++    if (!opened) energy = null
+     if (opened) {
+       if (!batteryPresent) {
+         // Deferred: closing here writes the very property whose change
+@@ -356,7 +384,7 @@
+     active: !(bar && bar.shell && bar.shell.startupDeferring)
+     sourceComponent: Connections {
+       target: PowerProfiles
+-      function onProfileChanged() { root.syncActiveProfile(root.profileName(PowerProfiles.profile)) }
++      function onProfileChanged() { root.refresh() }
+     }
+   }
+
+@@ -983,6 +1011,19 @@
+         // ---------- Power profile picker ----------
+         PanelSeparator {
+           foreground: root.bar.foreground
++        }
++
++        InfoPair {
++          width: parent.width
++          visible: !!root.energy
++          label: "Energy history  ↗"
++          value: !root.energy ? "" : root.energy.watts.toFixed(1) + " W" +
++            (root.energy.minutes == null ? "" : "   ·   ~" + Math.floor(root.energy.minutes / 60) + "h " + root.energy.minutes % 60 + "m")
++          MouseArea {
++            anchors.fill: parent
++            cursorShape: Qt.PointingHandCursor
++            onClicked: if (!energyOpen.running) energyOpen.running = true
++          }
+         }
+
+         Column {

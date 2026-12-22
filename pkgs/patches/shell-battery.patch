@@ -209,3 +209,34 @@
      [[ -n $limit_end ]] || limit_end=$threshold_end
      if [[ -z $limit_end && $limit_mode == "threshold" ]]; then
        limit_end=80
+--- a/shell/plugins/panels/power/Panel.qml
++++ b/shell/plugins/panels/power/Panel.qml
+@@ -214,7 +214,7 @@
+   property string deferredProfile: ""
+
+   function syncActiveProfile(name, force) {
+-    if (!name) return
++    if (!name) { activeProfile = ""; return }
+     if (!force && actionProc.running) {
+       deferredProfile = name
+       return
+@@ -284,7 +284,7 @@
+     activeProfile = profile
+     var idx = profiles.indexOf(profile)
+     if (idx >= 0) profileIndex = idx
+-    actionProc.command = ["omarchy-powerprofiles-set", root.discharging ? "battery" : "ac", profile]
++    actionProc.command = ["omarchy-powerprofiles-set", "autodetect", profile]
+     actionProc.running = true
+   }
+
+--- a/shell/plugins/panels/power/Model.js
++++ b/shell/plugins/panels/power/Model.js
+@@ -39,7 +39,7 @@
+ }
+
+ function profileIcon(name) {
+-  if (name === "power-saver") return "󰌪"
++  if (name === "power-saver" || name === "endurance") return "󰌪"
+   if (name === "balanced") return "󰊚"
+   if (name === "performance") return "󰓅"
+   return "󰂄"

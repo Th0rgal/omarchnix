@@ -6,9 +6,8 @@
 //!   `cpu.uclamp.max = max`, `cpu.weight = 100`).
 //! - On `balanced` (battery): Soft Nap (`cpu.uclamp.max = 25.00`, `cpu.weight = 10`) for heavy
 //!   GUI/Electron/browser scopes whose windows have been hidden on non-visible workspaces for >= 120 s.
-//! - On `power-saver`: Hard Freeze (`cgroup.freeze = 1`) for heavy Electron/Chromium scopes hidden
-//!   for >= 30 s (skipping whitelisted apps & scopes with active PipeWire streams), with instant
-//!   <1 ms thaw on workspace switch or window focus.
+//! - Saver and endurance use soft throttling by default. Hard freeze is opt-in.
+//!   Visibility alone cannot tell whether an app is downloading or running a mission.
 //! - Automatically suppresses Hyprland's `misc:enable_anr_dialog` while any cgroup is hard-frozen
 //!   (and restores it once all cgroups are thawed or on daemon exit) so frozen hidden apps never
 //!   trigger false-positive "Application Not Responding" popups.
@@ -20,14 +19,25 @@ use std::collections::{HashMap, HashSet};
 use std::env;
 use std::fs;
 use std::io::{BufRead, BufReader, Read, Write};
+use std::os::fd::AsRawFd;
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 use std::time::{Duration, Instant};
 
 static STOP_FLAG: AtomicBool = AtomicBool::new(false);
-static RELOAD_FLAG: AtomicBool = AtomicBool::new(false);
+// signal() can restart a blocked read, even after the flag changed. Put a
+// byte on a nonblocking socket pair so poll sees signals arriving before OR
+// during the wait. Multiple pending reloads need only one reconciliation.
+static SIGNAL_FD: AtomicI32 = AtomicI32::new(-1);
+
+#[repr(C)]
+struct PollFd {
+    fd: i32,
+    events: i16,
+    revents: i16,
+}
 
 const SIGINT: i32 = 2;
 const SIGUSR1: i32 = 10;
@@ -36,14 +46,18 @@ const SIGTERM: i32 = 15;
 extern "C" {
     fn signal(sig: i32, handler: usize) -> usize;
     fn getuid() -> u32;
+    fn write(fd: i32, buf: *const std::ffi::c_void, len: usize) -> isize;
+    fn poll(fds: *mut PollFd, count: usize, timeout: i32) -> i32;
 }
 
 extern "C" fn on_stop(_sig: i32) {
     STOP_FLAG.store(true, Ordering::SeqCst);
+    on_reload(0);
 }
 
 extern "C" fn on_reload(_sig: i32) {
-    RELOAD_FLAG.store(true, Ordering::SeqCst);
+    // write(2) is async-signal-safe. EAGAIN means the socket is already readable.
+    unsafe { write(SIGNAL_FD.load(Ordering::Relaxed), [1u8].as_ptr().cast(), 1); }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -97,6 +111,14 @@ const WHITELIST_CLASSES: &[&str] = &[
     // Serves native messaging IPC (`~/.cache/com.bitwarden.desktop/s.bw`) to browser
     // extensions; freezing or CPU-clamping it stalls extension popups on infinite skeletons.
     "bitwarden",
+    "telegram",
+    "org.telegram.desktop",
+    "discord",
+    "signal",
+    "slack",
+    "spotify",
+    "chatgpt",
+    "antigravity",
 ];
 
 /// Heavy browser/Electron classes eligible for Hard Freeze in `power-saver`
@@ -179,8 +201,12 @@ fn read_power_profile() -> String {
 
 fn detect_power_mode() -> PowerMode {
     let profile = read_power_profile();
-    if profile == "power-saver" {
-        return PowerMode::HardFreeze;
+    if matches!(profile.as_str(), "power-saver" | "endurance") {
+        return if env::var("OMARCHNIX_APPNAP_ALLOW_FREEZE").as_deref() == Ok("1") {
+            PowerMode::HardFreeze
+        } else {
+            PowerMode::SoftNap
+        };
     }
     if profile == "performance" || is_on_ac_power() {
         return PowerMode::Disabled;
@@ -431,7 +457,11 @@ fn cgroup_contains_any_pid(cg: &Path, targets: &HashSet<i32>) -> bool {
 }
 
 fn write_cgroup(cg: &Path, file: &str, value: &str) {
-    let _ = fs::write(cg.join(file), value);
+    if let Err(err) = fs::write(cg.join(file), value) {
+        if cg.exists() {
+            eprintln!("App Nap could not apply {file}: {err}");
+        }
+    }
 }
 
 /// Ensure the `cpu` controller is enabled in every ancestor slice between `app.slice` and `cg`
@@ -555,8 +585,13 @@ impl AppNapController {
             return None;
         }
 
-        let monitors_json = hypr_query(sock_dir, "j/monitors")?;
-        let clients_json = hypr_query(sock_dir, "j/clients")?;
+        let (Some(monitors_json), Some(clients_json)) = (
+            hypr_query(sock_dir, "j/monitors"),
+            hypr_query(sock_dir, "j/clients"),
+        ) else {
+            self.thaw_all(Some(sock_dir));
+            return Some(Duration::from_secs(3));
+        };
         let visible_ws = parse_visible_workspaces(&monitors_json);
         let clients = parse_clients(&clients_json);
 
@@ -676,6 +711,9 @@ fn main() {
         return;
     }
 
+    let (mut wake, writer) = UnixStream::pair().expect("signal socket");
+    writer.set_nonblocking(true).expect("nonblocking signal socket");
+    SIGNAL_FD.store(writer.as_raw_fd(), Ordering::Relaxed);
     unsafe {
         signal(SIGTERM, on_stop as *const () as usize);
         signal(SIGINT, on_stop as *const () as usize);
@@ -706,36 +744,58 @@ fn main() {
         };
         last_sock_dir = Some(sock_dir.clone());
 
-        let mut next_timeout = ctrl.reconcile(&sock_dir);
+        let mut deadline = ctrl.reconcile(&sock_dir).map(|d| Instant::now() + d);
+        ev_stream.set_nonblocking(true).expect("nonblocking event socket");
         let mut reader = BufReader::new(ev_stream);
         let mut line = String::new();
 
         while !STOP_FLAG.load(Ordering::SeqCst) {
-            if RELOAD_FLAG.swap(false, Ordering::SeqCst) {
-                next_timeout = ctrl.reconcile(&sock_dir);
+            let mut fds = [
+                PollFd { fd: reader.get_ref().as_raw_fd(), events: 1, revents: 0 },
+                PollFd { fd: wake.as_raw_fd(), events: 1, revents: 0 },
+            ];
+            let timeout = deadline.map_or(-1, |t| {
+                t.saturating_duration_since(Instant::now()).as_millis().min(i32::MAX as u128) as i32
+            });
+            let ready = unsafe { poll(fds.as_mut_ptr(), fds.len(), timeout) };
+            if ready < 0 {
+                if std::io::Error::last_os_error().kind() == std::io::ErrorKind::Interrupted {
+                    continue;
+                }
+                break;
             }
-            let _ = reader.get_ref().set_read_timeout(next_timeout);
-            line.clear();
-            match reader.read_line(&mut line) {
-                Ok(0) => break, // Hyprland closed socket
-                Ok(_) => {
-                    if line.starts_with("configreloaded>>") {
-                        ctrl.on_hypr_config_reload(&sock_dir);
-                    }
-                    if is_relevant_hypr_event(&line) {
-                        next_timeout = ctrl.reconcile(&sock_dir);
+            let mut refresh = ready == 0;
+            if fds[1].revents != 0 {
+                let _ = wake.read(&mut [0; 128]);
+                refresh = true;
+            }
+            if fds[0].revents != 0 {
+                let mut disconnected = false;
+                loop {
+                    match reader.read_line(&mut line) {
+                        Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => break,
+                        Err(_) | Ok(0) => {
+                            disconnected = true;
+                            break;
+                        }
+                        Ok(_) => {
+                            if line.starts_with("configreloaded>>") {
+                                ctrl.on_hypr_config_reload(&sock_dir);
+                            }
+                            refresh |= is_relevant_hypr_event(&line);
+                            line.clear();
+                        }
                     }
                 }
-                Err(e)
-                    if e.kind() == std::io::ErrorKind::WouldBlock
-                        || e.kind() == std::io::ErrorKind::TimedOut
-                        || e.kind() == std::io::ErrorKind::Interrupted =>
-                {
-                    next_timeout = ctrl.reconcile(&sock_dir);
+                if disconnected {
+                    break;
                 }
-                Err(_) => break,
+            }
+            if refresh && !STOP_FLAG.load(Ordering::SeqCst) {
+                deadline = ctrl.reconcile(&sock_dir).map(|d| Instant::now() + d);
             }
         }
+        ctrl.thaw_all(Some(&sock_dir));
     }
 
     ctrl.thaw_all(last_sock_dir.as_deref());
@@ -744,6 +804,18 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reload_before_wait_wakes_the_event_loop() {
+        let (mut wake, writer) = UnixStream::pair().unwrap();
+        writer.set_nonblocking(true).unwrap();
+        SIGNAL_FD.store(writer.as_raw_fd(), Ordering::Relaxed);
+        on_reload(SIGUSR1);
+        let mut fd = PollFd { fd: wake.as_raw_fd(), events: 1, revents: 0 };
+        assert_eq!(unsafe { poll(&mut fd, 1, 100) }, 1);
+        assert_eq!(wake.read(&mut [0; 1]).unwrap(), 1);
+        SIGNAL_FD.store(-1, Ordering::Relaxed);
+    }
 
     #[test]
     fn parses_monitors_and_clients() {

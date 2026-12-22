@@ -187,8 +187,9 @@ assert m2airAuroraConfig.zramSwap.memoryPercent == 100;
 assert builtins.elem "cpuidle.governor=teo" m2airAuroraConfig.boot.kernelParams;
 assert m2airAuroraConfig.boot.initrd.luks.devices.cryptroot.bypassWorkqueues == true;
 assert m2airAuroraConfig.boot.kernelPackages.kernel.version == "7.3.0";
+assert builtins.elem "user4k=on" m2airAuroraConfig.boot.kernelParams;
 assert (m2airAuroraConfig.boot.kernelPackages.kernel.auroraCtxrExecmem or false) == true;
-assert builtins.elem "https://aurorasilicon.org/nixos-aurora/cache"
+assert builtins.elem "https://pkgs.aurorasilicon.org/nixos-aurora/cache"
   m2airAuroraConfig.nix.settings.substituters;
 assert builtins.elem "apple_sep" m2airAuroraConfig.boot.blacklistedKernelModules;
 assert m2airAuroraConfig.boot.initrd.includeDefaultModules == false;
@@ -207,12 +208,24 @@ assert
   && builtins.elem "sysinit.target" rtFwUnit.wantedBy
   && builtins.elem "systemd-udev-trigger.service" rtFwUnit.before
   && builtins.elem "udevd" fwAct.deps;
-assert m2airAuroraConfig.systemd.services ? aurora-speaker-tuning-setup;
+# Upstream now ships the board gate as ExecCondition inside the units.
+assert m2airAuroraConfig.systemd.services ? aurora-speaker-upgrade;
 assert m2airAuroraConfig.systemd.services ? speakerguardd-v2;
+assert m2airAuroraConfig.systemd.services ? speakerguardd-v2-provision;
+assert m2airAuroraConfig.systemd.services ? speakerguardd-v2-selfcheck;
+assert !m2airAuroraConfig.systemd.services.speakersafetyd.enable;
+assert m2airAuroraConfig.aurora.hardware.audio.enable;
+assert builtins.elem inputs.nixos-aurora.packages.aarch64-linux.speakerguardd-v2
+  m2airAuroraConfig.services.pipewire.extraLv2Packages;
+assert lib.any (
+  p: p.noSpeakerGraphs or false
+) m2airAuroraConfig.services.pipewire.wireplumber.configPackages;
 assert
-  (m2airAuroraConfig.systemd.services.speakerguardd-v2-provision.environment.SGV2_GATE or "") != "";
-assert m2airAuroraConfig.services.pipewire.extraLv2Packages != [ ];
-assert m2airAuroraConfig.services.pipewire.wireplumber.extraLv2Packages != [ ];
+  m2airAuroraConfig.boot.kernelPackages.kernel.outPath
+  == inputs.nixos-aurora.packages.aarch64-linux.kernel.outPath;
+assert
+  m2airAuroraConfig.hardware.graphics.package.outPath
+  == inputs.nixos-aurora.packages.aarch64-linux.mesa.outPath;
 assert builtins.elem "uhid" m2airAuroraConfig.boot.kernelModules;
 assert m2airAuroraConfig.system.build ? auroraStage2;
 assert fingerprintSufficientBeforeUnix m2airAuroraConfig "sudo";

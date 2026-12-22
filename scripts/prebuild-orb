@@ -1,0 +1,17 @@
+#!/usr/bin/env bash
+# Warm only the public upstream desktop. No inventory evaluation or publication.
+set -euo pipefail
+root=$(cd "$(dirname "$0")/.." && pwd)
+[[ $(uname -m) == aarch64 ]] || exit 1
+pkgs=$(jq -er '.nodes[.nodes.root.inputs.nixpkgs].locked.rev' "$root/flake.lock")
+rev=$(git ls-remote --exit-code https://github.com/Th0rgal/orb.git refs/heads/master | cut -f1)
+[[ $pkgs =~ ^[0-9a-f]{40}$ && $rev =~ ^[0-9a-f]{40}$ ]] || exit 1
+state=${XDG_STATE_HOME:-$HOME/.local/state}/omarchnix-prebuild
+mkdir -p "$state"
+exec 9>"$state/lock"
+flock -n 9 || exit 0
+args=("path:$root/nix/orb-prebuild#orb-desktop" --no-write-lock-file
+  --override-input orb "github:Th0rgal/orb/$rev"
+  --override-input nixpkgs "github:NixOS/nixpkgs/$pkgs")
+echo "Prebuilding Orb $rev against nixpkgs $pkgs"
+nix build "${args[@]}" --max-jobs 0 --out-link "$state/orb-next" --print-out-paths

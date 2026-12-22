@@ -197,6 +197,7 @@ let
 
         patch --fuzz=0 -p1 -d "$out" < ${./patches/shell-notifications.patch}
         patch --fuzz=0 -p1 -d "$out" < ${./patches/shell-battery.patch}
+        patch --fuzz=0 -p1 -d "$out" < ${./patches/m2air-energy.patch}
         patch --fuzz=0 -p1 -d "$out" < ${./patches/shell-audio.patch}
         patch --fuzz=0 -p1 -d "$out" < ${./patches/shell-display.patch}
 
@@ -368,6 +369,7 @@ let
         chmod 0755 \
           "$out/bin/omarchy-powerprofiles-list" \
           "$out/bin/omarchy-powerprofiles-set" \
+          "$out/bin/omarchnix-m2-profile" \
           "$out/bin/omarchy-battery-charge-limit" \
           "$out/bin/omarchy-power-consumers"
 

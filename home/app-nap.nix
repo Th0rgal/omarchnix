@@ -1,6 +1,5 @@
 # Event-driven Linux "App Nap" daemon for Hyprland + systemd cgroup v2 (`omarchnix-app-napd`).
-# Soft-naps hidden Electron/Chromium scopes on Balanced battery (`uclamp.max = 25%`, `weight = 10`)
-# and hard-freezes (`cgroup.freeze = 1`) hidden heavy scopes in Power-Saver with <1 ms thaw on focus.
+# Soft-throttle eligible hidden browser scopes. Hard freezing requires explicit opt-in.
 {
   config,
   lib,
@@ -21,10 +20,14 @@ in
       default = defaultEnable;
       description = ''
         Run `omarchnix-app-napd`, an event-driven Rust daemon that soft-naps hidden
-        browser/Electron cgroups on Balanced battery and hard-freezes them in
-        Power-Saver (`cgroup.freeze = 1`) with instant <1 ms thaw on workspace switch.
+        browser/Electron cgroups on Balanced battery and in the two saver modes.
       '';
     };
+
+    allowFreeze = lib.mkEnableOption ''
+      hard freezing eligible hidden scopes in power-saver and endurance modes.
+      This can pause downloads or background tasks
+    '';
 
     softDelaySeconds = lib.mkOption {
       type = lib.types.ints.positive;
@@ -53,6 +56,20 @@ in
       CPUAccounting=yes
     '';
 
+    # app.slice remains unrestricted. Explicitly launched utility and
+    # maintenance work can use systemd-run --user --scope --slice=...
+    # These are relative weights, so unused capacity stays available.
+    xdg.configFile."systemd/user/utility.slice".text = ''
+      [Slice]
+      CPUWeight=75
+      IOWeight=75
+    '';
+    xdg.configFile."systemd/user/maintenance.slice".text = ''
+      [Slice]
+      CPUWeight=10
+      IOWeight=10
+    '';
+
     systemd.user.services.omarchnix-app-napd = {
       Unit = {
         Description = "Omarchnix Event-Driven App Nap Daemon (Hyprland + cgroup v2)";
@@ -70,6 +87,7 @@ in
             ]
           }:/run/current-system/sw/bin"
           "OMARCHNIX_APPNAP_SOFT_SECS=${toString aCfg.softDelaySeconds}"
+          "OMARCHNIX_APPNAP_ALLOW_FREEZE=${if aCfg.allowFreeze then "1" else "0"}"
           "OMARCHNIX_APPNAP_FREEZE_SECS=${toString aCfg.freezeDelaySeconds}"
         ];
         Restart = "on-failure";

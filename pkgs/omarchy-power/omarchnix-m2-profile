@@ -1,0 +1,291 @@
+#!/usr/bin/env python3
+"""Unprivileged T8112 policy. A single writer owns CPU caps, topology and clamps."""
+
+import fcntl
+import json
+import os
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+SYS = Path("/sys")
+CPU = SYS / "devices/system/cpu"
+FREQ = CPU / "cpufreq"
+STATE = Path(
+    os.environ.get("OMARCHY_POWERPROFILES_STATE_DIR")
+    or Path(os.environ.get("XDG_STATE_HOME") or Path.home() / ".local/state")
+    / "omarchy/powerprofiles"
+)
+PROFILES = ("endurance", "power-saver", "balanced", "performance")
+PPD = [
+    "net.hadess.PowerProfiles",
+    "/net/hadess/PowerProfiles",
+    "net.hadess.PowerProfiles",
+    "ActiveProfile",
+]
+
+
+def read(path):
+    return path.read_text().strip()
+
+
+def run(*args):
+    return subprocess.run(
+        args, timeout=4, check=True, text=True, stdout=subprocess.PIPE
+    ).stdout.strip()
+
+
+def ppd():
+    return run("busctl", "get-property", *PPD).removeprefix('s "').removesuffix('"')
+
+
+def source():
+    return {"0": "battery", "1": "ac"}[read(SYS / "class/power_supply/macsmc-ac/online")]
+
+
+def save(path, value):
+    with tempfile.NamedTemporaryFile(dir=path.parent, mode="w", delete=False) as out:
+        out.write(value + "\n")
+    os.replace(out.name, path)
+
+
+def hotplug_controls():
+    # Some Aurora kernels expose no per-core online switches. A partial set
+    # cannot safely implement a reversible topology change either.
+    paths = [CPU / f"cpu{i}/online" for i in range(4, 8)]
+    return paths if all(os.access(path, os.R_OK | os.W_OK) for path in paths) else []
+
+
+def topology():
+    switches = hotplug_controls()
+    if switches:
+        active = [i for i, path in enumerate(switches, 4) if read(path) == "1"]
+    else:
+        active = list(map(int, read(FREQ / "policy4/affected_cpus").split()))
+    return {
+        "hotplug": bool(switches),
+        "online_e": list(map(int, read(FREQ / "policy0/affected_cpus").split())),
+        "online_p": active,
+    }
+
+
+def controls(profile, supply):
+    # Apply only on the tested 4E + 4P topology. Never hotplug E cores.
+    if read(FREQ / "policy0/scaling_driver") != "apple-cpufreq" or read(
+        FREQ / "policy0/related_cpus"
+    ).split() != list("0123"):
+        raise ValueError("unexpected cpufreq driver or E cluster")
+    saving = profile in ("power-saver", "endurance")
+    boost = profile == "performance"
+    count = {"endurance": 0, "power-saver": 1}.get(profile, 4)
+    switches = hotplug_controls()
+    if switches:
+        for i, path in enumerate(switches):
+            yield path, str(int(i < count))
+    else:
+        # Keep all online cores available. Apply both cluster ceilings even
+        # for endurance, which would normally turn off the whole P cluster.
+        count = 4
+        if topology()["online_p"] != [4, 5, 6, 7]:
+            raise ValueError("partial P cluster without full hotplug controls")
+    yield FREQ / "boost", str(int(boost))
+    for cluster in [0, 4] if count else [0]:
+        policy = FREQ / f"policy{cluster}"
+        if cluster and read(policy / "related_cpus").split() != list("4567"):
+            raise ValueError("unexpected P cluster")
+        freqs = read(policy / "scaling_available_frequencies").split()
+        if boost and (policy / "scaling_boost_frequencies").exists():
+            freqs += read(policy / "scaling_boost_frequencies").split()
+        cap = max(map(int, freqs))
+        if cluster == 0:
+            limit = {"endurance": 2010000, "power-saver": 2260000}.get(profile, cap)
+        else:
+            limit = 2000000 if saving else 2410000 if supply == "battery" and not boost else cap
+        yield policy / "scaling_max_freq", str(max(f for f in map(int, freqs) if f <= limit))
+
+    cg = SYS / "fs/cgroup"
+    uid = os.getuid()
+    user = cg / f"user.slice/user-{uid}.slice/user@{uid}.service"
+    limited = saving or (supply == "battery" and not boost)
+    for group, clamp in [
+        (user / "background.slice", "50.00" if limited else "max"),
+        (cg / "system.slice/nix-daemon.service", "max" if boost else "50.00"),
+    ]:
+        path = group / "cpu.uclamp.max"
+        if path.exists():
+            yield path, clamp
+
+    # Runtime PM may be internal to AGX firmware. Never write unsupported knobs.
+    for card in (SYS / "class/drm").glob("card[0-9]*"):
+        if not card.name[4:].isdigit():
+            continue
+        dev = card / "device"
+        if (dev / "driver").resolve().name not in {"aurora", "aurora-agx", "asahi"}:
+            continue
+        power = dev / "power"
+        delay = power / "autosuspend_delay_ms"
+        if delay.exists() and read(power / "runtime_status") in (
+            "active",
+            "suspended",
+            "resuming",
+            "suspending",
+        ):
+            yield delay, "50" if saving else "1000" if boost else "200"
+
+
+def ppd_target(profile):
+    # Placeholder PPD has no performance mode. Clients still receive saver events.
+    return "power-saver" if profile in ("endurance", "power-saver") else "balanced"
+
+
+def verify(profile, supply):
+    if source() != supply or ppd() != ppd_target(profile):
+        raise ValueError("power source or PPD changed")
+    for path, target in controls(profile, supply):
+        if read(path) != target:
+            raise ValueError(f"{path}: expected {target}, found {read(path)}")
+
+
+def apply(profile, supply, remember):
+    previous = ppd()
+    # Hotplug may remove policy4. Boost can change caps automatically. Snapshot
+    # every pre-existing cap before either operation and restore caps last.
+    snapshot = {path: read(path) for path in hotplug_controls()}
+    p_online = not snapshot or "1" in snapshot.values()
+    for path in [FREQ / "boost", FREQ / "policy0/scaling_max_freq"]:
+        snapshot[path] = read(path)
+    if p_online:
+        cap = FREQ / "policy4/scaling_max_freq"
+        snapshot[cap] = read(cap)
+    preference = STATE / supply
+    old = read(preference) if preference.exists() else None
+    changed = False
+    try:
+        if ppd_target(profile) != previous:
+            run("busctl", "set-property", *PPD, "s", ppd_target(profile))
+        for path, target in controls(profile, supply):
+            actual = read(path)
+            if actual != target:
+                if path.name != "scaling_max_freq":
+                    snapshot.setdefault(path, actual)
+                path.write_text(target + "\n")
+        verify(profile, supply)
+        if remember:
+            save(preference, profile)
+            changed = True
+        save(STATE / "active", profile)
+    except Exception:
+        if previous != ppd_target(profile):
+            try:
+                run("busctl", "set-property", *PPD, "s", previous)
+                if ppd() != previous:
+                    raise ValueError("PPD rollback mismatch")
+            except (OSError, ValueError, subprocess.SubprocessError) as err:
+                print("PPD rollback failed:", err, file=sys.stderr)
+        for path, value in snapshot.items():
+            try:
+                if read(path) != value:
+                    path.write_text(value + "\n")
+                if read(path) != value:
+                    raise ValueError(f"{path}: rollback readback mismatch")
+            except (ValueError, OSError) as err:
+                print("Rollback failed:", err, file=sys.stderr)
+        if changed:
+            if old is None:
+                preference.unlink()
+            else:
+                save(preference, old)
+        raise
+
+
+def notify(profile):
+    saving = profile in ("power-saver", "endurance")
+    # Publish before notifying. Never hold the writer lock across shell IPC.
+    commands = [
+        [
+            "systemctl",
+            "--user",
+            "kill",
+            "--kill-whom=main",
+            "--signal=USR1",
+            "omarchnix-app-napd.service",
+        ],
+        ["omarchy-brightness-keyboard", "--no-osd", "off" if saving else "restore"],
+        ["omarchy-shell", "-q", "battery", "refreshPowerProfile"],
+        ["omarchy-shell", "-q", "omarchy.power", "refresh"],
+    ]
+    passes = os.getenv("OMARCHNIX_POWERSAVER_BLUR_PASSES")
+    if passes in ("1", "2", "3"):
+        commands.append(
+            [
+                "hyprctl",
+                "--quiet",
+                "eval",
+                "hl.config({ decoration = { blur = { passes = "
+                + (passes if saving else "3")
+                + " } } })",
+            ]
+        )
+    for cmd in commands:
+        try:
+            run(*cmd)
+        except (OSError, subprocess.SubprocessError) as err:
+            print("Optional integration unavailable:", err, file=sys.stderr)
+
+
+def main(args):
+    if args == ["list"]:
+        print(*PROFILES, sep="\n")
+        return
+    STATE.mkdir(parents=True, exist_ok=True, mode=0o700)
+    with (STATE / "lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        if args == ["status"] or args == ["list", "--active-state"]:
+            active = ""
+            try:
+                candidate = read(STATE / "active")
+                if candidate in PROFILES:
+                    verify(candidate, source())
+                    active = candidate
+            except (OSError, KeyError, ValueError, subprocess.SubprocessError) as err:
+                print("Profile not verified:", err, file=sys.stderr)
+            if args == ["status"]:
+                print(json.dumps({**topology(), "effective": active or None, "source": source()}))
+                return
+            for name in PROFILES:
+                print(name, int(name == active), sep="\t")
+            return
+        if len(args) != 4 or args[0] != "set":
+            raise ValueError("Use omarchy-powerprofiles-set")
+        _, action, requested, temporary = args
+        supply = source()
+        if action not in ("autodetect", "ac", "battery"):
+            raise ValueError("invalid power source")
+        if action not in ("autodetect", supply):
+            raise ValueError(f"stale request for {action}, currently on {supply}")
+        pref = STATE / supply
+        saved = read(pref) if pref.exists() else "balanced"
+        migrate = supply == "battery" and saved == "performance"
+        profile = requested or (saved if saved in PROFILES and not migrate else "balanced")
+        # Crossing the low-battery threshold must not relax a stricter
+        # saved endurance policy. Explicit (non-ephemeral) choices still win.
+        if temporary == "true" and requested == "power-saver" and saved == "endurance":
+            profile = "endurance"
+        if profile not in PROFILES:
+            raise ValueError("invalid power profile")
+        # Performance on battery is a one-session choice. Never silently restore it.
+        remember = (
+            temporary == "false"
+            and (requested or migrate)
+            and not (supply == "battery" and profile == "performance")
+        )
+        apply(profile, supply, remember)
+    notify(profile)
+
+
+if __name__ == "__main__":
+    try:
+        main(sys.argv[1:])
+    except (ValueError, KeyError, OSError, subprocess.SubprocessError) as err:
+        sys.exit(f"Power profile was not applied: {err}")

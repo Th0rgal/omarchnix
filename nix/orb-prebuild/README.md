@@ -7,6 +7,9 @@ Orb flake directly can lose that stamp and produce a different UI derivation.
 
 This uses the local Nix store as the cache. It never switches profiles,
 publishes outputs, changes the root lock or evaluates personal inventory.
+Native binaries use remote builders. The UI and final packaging run locally
+with one job and two cores to avoid uploading Node and pnpm to cold workers.
+The latest native binaries stay rooted as `orb-native` alongside the desktop.
 The latest successful upstream desktop output stays rooted under
 `$XDG_STATE_HOME/omarchnix-prebuild/orb-next` (default `~/.local/state`).
 Omarchnix adds its workstation-specific wrapper during the normal rebuild.

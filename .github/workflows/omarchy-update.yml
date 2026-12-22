@@ -1,0 +1,71 @@
+name: Omarchy compatibility
+on:
+  schedule:
+    - cron: '17 6 * * *'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    outputs:
+      weekly: ${{ steps.pins.outputs.weekly }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: cachix/install-nix-action@v31
+      - uses: DeterminateSystems/magic-nix-cache-action@v15
+      - id: pins
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          for repo in omarchy omarchy-plugin-marketplace; do
+            ref=HEAD
+            if [[ $repo == omarchy ]]; then ref=quattro; fi
+            old=$(grep -Po "github:omacom/$repo/\K[0-9a-f]{40}" flake.nix)
+            new=$(gh api "repos/omacom/$repo/commits/$ref" --jq .sha)
+            [[ $new =~ ^[0-9a-f]{40}$ ]]
+            [[ $old != "$new" ]] || continue
+            echo "[$repo changes](https://github.com/omacom/$repo/compare/$old...$new)" >> "$GITHUB_STEP_SUMMARY"
+            sed -i "s|github:omacom/$repo/$old|github:omacom/$repo/$new|" flake.nix
+          done
+          if ! git diff --quiet && [[ $(date -u +%u) == 1 ]]; then
+            echo weekly=true >> "$GITHUB_OUTPUT"
+          fi
+      - run: |
+          nix flake update omarchy omarchy-plugin-marketplace
+          nix build --no-link -L .#checks.x86_64-linux.shell-models
+          nix run .#shell-smoke
+      - if: steps.pins.outputs.weekly == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: pins
+          path: |
+            flake.nix
+            flake.lock
+  propose:
+    needs: probe
+    if: needs.probe.outputs.weekly == 'true' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: pins
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          branch=automation/omarchy-pins
+          if git ls-remote --exit-code origin "refs/heads/$branch"; then
+            echo "Existing update pending on $branch" >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          git switch -c "$branch"
+          git -c user.name=github-actions[bot] -c user.email=41898282+github-actions[bot]@users.noreply.github.com commit -m 'Update Omarchy shell sources' -- flake.nix flake.lock
+          git push origin "$branch"
+          echo "Review https://github.com/$GITHUB_REPOSITORY/compare/main...$branch?expand=1" >> "$GITHUB_STEP_SUMMARY"
+          gh pr create --head "$branch" --base main --title 'Update Omarchy shell sources' --body 'Model and headless tests passed. Run build.yml on this branch before merging.' || echo "::warning::Open the PR from the comparison link if Actions cannot create it."

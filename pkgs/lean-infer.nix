@@ -12,14 +12,14 @@
   zstd,
 }:
 let
-  version = "0.1.0-d57c4b0";
+  version = "0.1.0-4b8ca9e";
 
-  # Pinned to lfglabs-dev/lean-infer origin/main (io_uring + LFU + Adreno 830 Vulkan + 4-row HVX CDSP).
+  # Pinned to lfglabs-dev/lean-infer origin/main (backend vtable + single ARM SDOT kernel + polling thread pool).
   src = fetchFromGitHub {
     owner = "lfglabs-dev";
     repo = "lean-infer";
-    rev = "d57c4b0596c4cea8ddd1f5fb326be4a7faecc03c";
-    hash = "sha256-U+dGLC2OufPh4pOcDA5FgmLs3GjtQEucchd8Jns/X9I=";
+    rev = "4b8ca9ebe868ed501c216cd1f96a5a1ac4dc81ec";
+    hash = "sha256-OW7zNe4+U+ockbb2HfRRTXtKjLp2YKO4obgWmSMv794=";
   };
 
   # Require revs from lakefile.lean / lake-manifest.json at that commit

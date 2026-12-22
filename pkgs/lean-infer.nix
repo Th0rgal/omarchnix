@@ -116,6 +116,8 @@ stdenv.mkDerivation {
     export LEAN_BIN_DIR="${leanToolchain}/bin"
     export CC="${stdenv.cc}/bin/cc"
     export LEAN_CC="${stdenv.cc}/bin/cc"
+    # autoPatchelf breaks the bundled x86_64 llvm-ar (it segfaults), so archive with binutils.
+    export LEAN_AR="${stdenv.cc.bintools}/bin/ar"
     export LEAN_NUM_THREADS=1
 
     rm -rf vendor

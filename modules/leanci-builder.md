@@ -11,7 +11,7 @@ To enable remote ARM64 builds over the SSH gateway, set `enable = true`,
 verified Ed25519 gateway CA. Nix connects to `ssh-ng://arm64@build.nix.lean.ci`
 on standard port 22. Host certificates must match that exact hostname.
 
-The module adds one machine with speed factor 16. Keep existing builders
+The module adds one machine with four jobs and speed factor 16. Keep existing builders
 in `nix.buildMachines`. Nix can schedule work on Spark independently when
 the gateway is unavailable or busy. Spark retains its own user and host
 key. There is no socket forwarding or automatic replay of a failed build.

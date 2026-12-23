@@ -48,7 +48,7 @@ in
             protocol = "ssh-ng";
             sshUser = "arm64";
             sshKey = cfg.identityFile;
-            maxJobs = 1;
+            maxJobs = 4; # sessions that the gateway lets share one worker
             speedFactor = 16;
             supportedFeatures = [ "big-parallel" ];
           }

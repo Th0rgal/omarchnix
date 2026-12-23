@@ -158,7 +158,9 @@ in
             ConditionPathExists = "/sys/module/brcmfmac/parameters/awdl";
           };
           serviceConfig = {
-            Type = "oneshot";
+            # Wi-Fi association can take 90s offline. Let graphical.target proceed
+            # once awdl-up starts, keeping its exit status visible to systemd.
+            Type = "exec";
             RemainAfterExit = true;
             ExecStart = "${omdropPkg.passthru.awdl}/lib/omdrop/awdl-up";
             TimeoutStartSec = "infinity";

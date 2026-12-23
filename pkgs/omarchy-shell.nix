@@ -119,6 +119,21 @@ let
         cp -r --no-preserve=mode "${omarchySrc}/config" "$out/config"
         cp -r --no-preserve=mode "${omarchySrc}/default" "$out/default"
         cp -r --no-preserve=mode "${omarchySrc}/bin" "$out/bin"
+        # BackgroundIntro sizes the logo and binds its color to the splash accent.
+        cat > "$out/default/splash/ui/Logo.qml" <<'QML'
+        import QtQuick
+
+        Text {
+          width: 810
+          height: 190
+          text: "NixOS"
+          font.bold: true
+          font.pixelSize: Math.max(1, Math.round(height * 0.8))
+          horizontalAlignment: Text.AlignHCenter
+          verticalAlignment: Text.AlignVCenter
+        }
+        QML
+
         # Model launchers share icons with the upstream quota panel.
         mv "$out/shell/plugins/agents/assets" "$out/model-icons"
         sed -i 's|shell/plugins/agents/assets|model-icons|g' "$out/bin/omarchy-agent-logo" "$out/bin/omarchy-models-launchers"

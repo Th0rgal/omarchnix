@@ -5,21 +5,23 @@
   fetchFromGitHub,
   autoPatchelfHook,
   clang,
+  glslang,
   llvmPackages,
   gnutar,
   lld,
   python3,
+  vulkan-headers,
   zstd,
 }:
 let
-  version = "0.1.0-4b8ca9e";
+  version = "0.1.0-7a7929b";
 
-  # Pinned to lfglabs-dev/lean-infer origin/main (backend vtable + single ARM SDOT kernel + polling thread pool).
+  # Pinned to lfglabs-dev/lean-infer (resident unified-memory Vulkan + mixed 2/3/4-bit + reversed v79 HMX).
   src = fetchFromGitHub {
     owner = "lfglabs-dev";
     repo = "lean-infer";
-    rev = "4b8ca9ebe868ed501c216cd1f96a5a1ac4dc81ec";
-    hash = "sha256-OW7zNe4+U+ockbb2HfRRTXtKjLp2YKO4obgWmSMv794=";
+    rev = "7a7929b22f8a71bf7ff452444f09066cb577f0ac";
+    hash = "sha256-9p0Mp3xWkTGFuaTtEowZV39ysyVJ0kCg6q0WixKhAzM=";
   };
 
   # Require revs from lakefile.lean / lake-manifest.json at that commit
@@ -96,13 +98,17 @@ stdenv.mkDerivation {
     leanToolchain
     stdenv.cc
     clang
+    glslang
     lld
     python3
     zstd
     autoPatchelfHook
   ];
 
-  buildInputs = [ stdenv.cc.cc.lib ];
+  buildInputs = [
+    stdenv.cc.cc.lib
+    vulkan-headers
+  ];
 
   dontConfigure = true;
 
@@ -208,7 +214,9 @@ stdenv.mkDerivation {
         assert git_left == [], f"{manifest_path} still has git packages: {git_left}"
     PY
 
-    lake build LeanInfer LeanInferCpu LeanInferPacker LeanInferHost \
+    GLSLANG=${glslang}/bin/glslangValidator python3 -B vulkan/embed.py .lake/build/vulkan
+
+    lake build -KlinferVulkan=1 LeanInfer LeanInferCpu LeanInferPacker LeanInferHost \
       linfer linfer-serve linfer-pack linfer-cpu-test linfer-host-test linfer-hexagon-emit
 
     CLANG=${llvmPackages.clang-unwrapped}/bin/clang LLD=${llvmPackages.lld}/bin/ld.lld \

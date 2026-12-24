@@ -6,6 +6,52 @@
 }:
 let
   cfg = config.services.lean-infer;
+
+  serverArgs = lib.escapeShellArgs (
+    [
+      (lib.getExe cfg.package)
+      "--host"
+      cfg.host
+      "--port"
+      (toString cfg.port)
+      "--mtp-width"
+      (toString cfg.mtpWidth)
+      "--prefix-entries"
+      (toString cfg.prefixEntries)
+    ]
+    ++ lib.optional cfg.cdspPassthrough "--cdsp"
+    ++ cfg.extraArgs
+  );
+
+  residentStart = pkgs.writeShellScript "lean-infer-resident-start" ''
+    set -eu
+    THERMAL_FILE="''${LINFER_VULKAN_GUARD:-''${RUNTIME_DIRECTORY:-/run/lean-infer}/thermal}"
+    write_thermal() {
+      bt=280
+      if [ -r /sys/class/power_supply/battery/temp ]; then
+        raw="$(cat /sys/class/power_supply/battery/temp 2>/dev/null || echo 280)"
+        case "$raw" in [0-9]*) bt="$raw" ;; esac
+      fi
+      st=0
+      if [ "$bt" -ge 465 ]; then st=3
+      elif [ "$bt" -ge 450 ]; then st=2
+      elif [ "$bt" -ge 430 ]; then st=1
+      fi
+      printf '%d %d.%d00\n' "$st" "$((bt / 10))" "$((bt % 10))" > "''${THERMAL_FILE}.tmp"
+      mv "''${THERMAL_FILE}.tmp" "$THERMAL_FILE"
+    }
+    if [ "$THERMAL_FILE" != "off" ]; then
+      write_thermal
+      (
+        while true; do
+          sleep 5
+          write_thermal || true
+        done
+      ) &
+    fi
+    export LINFER_VULKAN_GUARD="$THERMAL_FILE"
+    exec ${serverArgs}
+  '';
 in
 {
   options.services.lean-infer = {
@@ -20,6 +66,11 @@ in
     vulkanPassthrough = lib.mkEnableOption ''
       Vulkan 1.1 compute acceleration (e.g. Adreno 830 Turnip KGSL /dev/kgsl-3d0
       or DRM render nodes) for large dense projections such as lm_head.
+    '';
+
+    residentVulkan = lib.mkEnableOption ''
+      Unified-memory resident Vulkan Qwen4 engine (`LINFER_RESIDENT=vulkan`) with
+      direct `io_uring` expert paging and sysfs battery thermal guard.
     '';
 
     package = lib.mkPackageOption pkgs "lean-infer" { };
@@ -104,26 +155,19 @@ in
           LINFER_VULKAN = "1";
           LD_LIBRARY_PATH = lib.makeLibraryPath [ pkgs.vulkan-loader ];
         }
+        // lib.optionalAttrs cfg.residentVulkan {
+          LINFER_RESIDENT = "vulkan";
+          HOME = "/var/cache/lean-infer";
+          XDG_CACHE_HOME = "/var/cache/lean-infer";
+          LD_LIBRARY_PATH = lib.makeLibraryPath [ pkgs.vulkan-loader ];
+        }
         // cfg.environment;
       serviceConfig = {
-        ExecStart = lib.escapeShellArgs (
-          [
-            (lib.getExe cfg.package)
-            "--host"
-            cfg.host
-            "--port"
-            (toString cfg.port)
-            "--mtp-width"
-            (toString cfg.mtpWidth)
-            "--prefix-entries"
-            (toString cfg.prefixEntries)
-          ]
-          ++ lib.optional cfg.cdspPassthrough "--cdsp"
-          ++ cfg.extraArgs
-        );
+        ExecStart = if cfg.residentVulkan then "${residentStart}" else serverArgs;
         Restart = "on-failure";
         RestartSec = "2s";
         DynamicUser = true;
+        RuntimeDirectory = "lean-infer";
         StateDirectory = "lean-infer";
         CacheDirectory = "lean-infer";
         LimitMEMLOCK = "infinity";
@@ -138,29 +182,34 @@ in
           "/vendor"
           "/apex"
         ];
+      }
+      // lib.optionalAttrs (cfg.cdspPassthrough || cfg.vulkanPassthrough || cfg.residentVulkan) {
         DevicePolicy = "closed";
         # systemd expands globs on kernel device groups, never on /dev paths.
         # Include common misc-device paths for drivers sharing major 10.
-        DeviceAllow = [
-          "char-adsprpc-smd* rw"
-          "char-fastrpc* rw"
-          "char-dma_heap* rw"
-          "char-dma-heap* rw"
-          "/dev/adsprpc-smd rw"
-          "/dev/adsprpc-smd-secure rw"
-          "/dev/fastrpc-cdsp rw"
-          "/dev/fastrpc-cdsp-secure rw"
-          "/dev/dma_heap/system rw"
-          "/dev/dma_heap/system-uncached rw"
-          "/dev/dma_heap/qcom,system rw"
-          "/dev/dma_heap/qcom,system-uncached rw"
-        ]
-        ++ lib.optionals cfg.vulkanPassthrough [
-          "char-kgsl* rw"
-          "/dev/kgsl-3d0 rw"
-          "char-drm rw"
-          "/dev/dri/renderD128 rw"
-        ];
+        DeviceAllow =
+          lib.optionals (cfg.cdspPassthrough || cfg.residentVulkan) [
+            "char-dma_heap* rw"
+            "char-dma-heap* rw"
+            "/dev/dma_heap/system rw"
+            "/dev/dma_heap/system-uncached rw"
+            "/dev/dma_heap/qcom,system rw"
+            "/dev/dma_heap/qcom,system-uncached rw"
+          ]
+          ++ lib.optionals cfg.cdspPassthrough [
+            "char-adsprpc-smd* rw"
+            "char-fastrpc* rw"
+            "/dev/adsprpc-smd rw"
+            "/dev/adsprpc-smd-secure rw"
+            "/dev/fastrpc-cdsp rw"
+            "/dev/fastrpc-cdsp-secure rw"
+          ]
+          ++ lib.optionals (cfg.vulkanPassthrough || cfg.residentVulkan) [
+            "char-kgsl* rw"
+            "/dev/kgsl-3d0 rw"
+            "char-drm rw"
+            "/dev/dri/renderD128 rw"
+          ];
       }
       // lib.optionalAttrs (cfg.supplementaryGroups != [ ]) {
         SupplementaryGroups = cfg.supplementaryGroups;

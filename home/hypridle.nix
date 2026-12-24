@@ -48,13 +48,17 @@ let
     if [ -f "$zero_file" ]; then
       zero_mon="$(cat "$zero_file" 2>/dev/null || true)"
       if [ -n "$zero_mon" ]; then
-        for mon in $(${hyprctl} monitors -j 2>/dev/null | ${jq} -r --arg z "$zero_mon" '.[] | select(.disabled == false and .name != $z) | .name'); do
+        for mon in $(${hyprctl} monitors -j 2>/dev/null | ${jq} -r --arg z "$zero_mon" '.[] | select(.disabled == false and .dpmsStatus == false and .name != $z) | .name'); do
           ${hyprctl} dispatch "hl.dsp.dpms({ action = \"enable\", monitor = \"$mon\" })" >/dev/null 2>&1 || true
         done
       fi
       exit 0
     fi
-    ${hyprctl} dispatch 'hl.dsp.dpms("on")' >/dev/null 2>&1 || true
+    # Hyprland normally wakes on input. Stay Awake also skips the off
+    # command, but hypridle still calls on-resume after the timeout.
+    if ${hyprctl} monitors -j | ${jq} -e 'any(.[]; .disabled == false and .dpmsStatus == false)' >/dev/null; then
+      ${hyprctl} dispatch 'hl.dsp.dpms({ action = "enable" })' >/dev/null 2>&1 || true
+    fi
   '';
 in
 {
@@ -66,9 +70,9 @@ in
         before_sleep_cmd = "${lockCmd}";
         after_sleep_cmd = "${
           if shellPkg != null then
-            "${shellPkg}/bin/omarchy-brightness-display on >/dev/null 2>&1 || ${hyprctl} dispatch 'hl.dsp.dpms(\"on\")'"
+            "${shellPkg}/bin/omarchy-brightness-display on >/dev/null 2>&1 || ${hyprctl} dispatch 'hl.dsp.dpms({ action = \"enable\" })'"
           else
-            "${hyprctl} dispatch 'hl.dsp.dpms(\"on\")'"
+            "${hyprctl} dispatch 'hl.dsp.dpms({ action = \"enable\" })'"
         }${lib.optionalString dimKbd "; ${kbdRestoreCmd}"}${
           lib.optionalString (shellPkg != null)
             "; ${shellPkg}/bin/omarchy-shell lock resume >/dev/null 2>&1 || true; ${shellPkg}/bin/omarchy-shell -q omarchy.clock refresh >/dev/null 2>&1 || true; ${shellPkg}/bin/omarchy-shell -q omarchy.elsewhen refresh >/dev/null 2>&1 || true"
@@ -84,7 +88,7 @@ in
         }
         {
           timeout = 360;
-          on-timeout = "[ -f \"$HOME/.local/state/omarchy/indicators/stay-awake\" ] || ${hyprctl} dispatch 'hl.dsp.dpms(\"off\")'";
+          on-timeout = "[ -f \"$HOME/.local/state/omarchy/indicators/stay-awake\" ] || ${hyprctl} dispatch 'hl.dsp.dpms({ action = \"disable\" })'";
           on-resume = "${dpmsResumeCmd}";
         }
         {

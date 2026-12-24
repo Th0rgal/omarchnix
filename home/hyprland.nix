@@ -165,7 +165,7 @@ let
         if cfg.shell.backend == "omarchy-shell" && omarchyShellBin != "" then
           "${omarchyShellBin}/omarchy-brightness-display on"
         else
-          ''rm -f "''${XDG_RUNTIME_DIR:-/tmp}/omarchy-brightness-zero"; "$hyprctl_bin" dispatch 'hl.dsp.dpms("on")' ''
+          ''rm -f "''${XDG_RUNTIME_DIR:-/tmp}/omarchy-brightness-zero"; "$hyprctl_bin" dispatch 'hl.dsp.dpms({ action = "enable" })' ''
       } >/dev/null 2>&1 || true
       exit 0
     fi

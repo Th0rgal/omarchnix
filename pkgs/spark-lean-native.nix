@@ -52,6 +52,8 @@ stdenv.mkDerivation {
   buildPhase = ''
     export HOME="$TMPDIR"
     export LEAN_AR="${stdenv.cc.bintools}/bin/ar"
+    export CC="${stdenv.cc}/bin/cc"
+    export LEAN_CC="$CC"
     export LEAN_NUM_THREADS=2
     test "$(cat lean-toolchain)" = "leanprover/lean4:v${version}"
     grep -q '${sys.rev}' lakefile.lean

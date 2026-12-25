@@ -151,6 +151,7 @@
 
       nixosModules = {
         leanciBuilder = ./modules/leanci-builder.nix;
+        sparkCompute = ./modules/spark-compute.nix;
         omarchnix = omarchnixModule;
         default = self.nixosModules.omarchnix;
         # Opt-in. Not imported by nixosModules.omarchnix, so existing hosts stay unchanged.

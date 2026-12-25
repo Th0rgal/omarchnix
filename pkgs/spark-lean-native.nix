@@ -70,7 +70,10 @@ stdenv.mkDerivation {
     cp .lake/build/bin/lean-native "$out/bin/"
     cp -r .lake/build/lib/lean "$out/lib/"
     cp -r vendor/lean-sys/.lake/build/lib/lean/. "$out/lib/lean/"
+    mkdir -p "$out/share/lean-native"
+    cp -r runtime "$out/share/lean-native/"
     wrapProgram "$out/bin/lean-native" \
+      --set LEAN_NATIVE_RUNTIME_DIR "$out/share/lean-native/runtime" \
       --set LEAN_SYSROOT ${lean} --prefix LEAN_PATH : "$out/lib/lean" \
       --prefix PATH : ${
         lib.makeBinPath [
@@ -82,6 +85,10 @@ stdenv.mkDerivation {
       --prefix LD_LIBRARY_PATH : "${lean}/lib/lean:${lean}/lib"
   '';
   doInstallCheck = true;
-  installCheckPhase = ''"$out/bin/lean-native" --version'';
+  installCheckPhase = ''
+    # A version check cannot detect a missing runtime or broken hybrid link.
+    cd "$TMPDIR"
+    "$out/bin/lean-native" self-test
+  '';
   meta.platforms = [ "aarch64-linux" ];
 }

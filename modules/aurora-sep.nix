@@ -500,7 +500,9 @@ in
           );
         default = {
           touchid = {
-            policy = "touchid-or-password";
+            # touchid-or-password where the kernel offers it, else Touch ID only.
+            # Asking for it by name stops the daemon on M1 and M2, which fails a switch.
+            policy = "auto";
           };
         };
         description = "Configuration sections written to `/etc/aurora-fido/aurora-fido.conf`.";

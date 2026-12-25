@@ -5,21 +5,23 @@
   fetchFromGitHub,
   autoPatchelfHook,
   clang,
+  glslang,
   llvmPackages,
   gnutar,
   lld,
   python3,
+  vulkan-headers,
   zstd,
 }:
 let
-  version = "0.1.0-d57c4b0";
+  version = "0.1.0-7a7929b";
 
-  # Pinned to lfglabs-dev/lean-infer origin/main (io_uring + LFU + Adreno 830 Vulkan + 4-row HVX CDSP).
+  # Pinned to lfglabs-dev/lean-infer (resident unified-memory Vulkan + mixed 2/3/4-bit + reversed v79 HMX).
   src = fetchFromGitHub {
     owner = "lfglabs-dev";
     repo = "lean-infer";
-    rev = "d57c4b0596c4cea8ddd1f5fb326be4a7faecc03c";
-    hash = "sha256-U+dGLC2OufPh4pOcDA5FgmLs3GjtQEucchd8Jns/X9I=";
+    rev = "7a7929b22f8a71bf7ff452444f09066cb577f0ac";
+    hash = "sha256-9p0Mp3xWkTGFuaTtEowZV39ysyVJ0kCg6q0WixKhAzM=";
   };
 
   # Require revs from lakefile.lean / lake-manifest.json at that commit
@@ -96,13 +98,17 @@ stdenv.mkDerivation {
     leanToolchain
     stdenv.cc
     clang
+    glslang
     lld
     python3
     zstd
     autoPatchelfHook
   ];
 
-  buildInputs = [ stdenv.cc.cc.lib ];
+  buildInputs = [
+    stdenv.cc.cc.lib
+    vulkan-headers
+  ];
 
   dontConfigure = true;
 
@@ -116,6 +122,8 @@ stdenv.mkDerivation {
     export LEAN_BIN_DIR="${leanToolchain}/bin"
     export CC="${stdenv.cc}/bin/cc"
     export LEAN_CC="${stdenv.cc}/bin/cc"
+    # autoPatchelf breaks the bundled x86_64 llvm-ar (it segfaults), so archive with binutils.
+    export LEAN_AR="${stdenv.cc.bintools}/bin/ar"
     export LEAN_NUM_THREADS=1
 
     rm -rf vendor
@@ -206,7 +214,9 @@ stdenv.mkDerivation {
         assert git_left == [], f"{manifest_path} still has git packages: {git_left}"
     PY
 
-    lake build LeanInfer LeanInferCpu LeanInferPacker LeanInferHost \
+    GLSLANG=${glslang}/bin/glslangValidator python3 -B vulkan/embed.py .lake/build/vulkan
+
+    lake build -KlinferVulkan=1 LeanInfer LeanInferCpu LeanInferPacker LeanInferHost \
       linfer linfer-serve linfer-pack linfer-cpu-test linfer-host-test linfer-hexagon-emit
 
     CLANG=${llvmPackages.clang-unwrapped}/bin/clang LLD=${llvmPackages.lld}/bin/ld.lld \

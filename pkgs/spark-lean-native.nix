@@ -10,6 +10,9 @@
   clang,
   lld,
   makeWrapper,
+  bash,
+  binutils,
+  coreutils,
 }:
 let
   version = "4.36.0";
@@ -72,14 +75,21 @@ stdenv.mkDerivation {
     cp -r vendor/lean-sys/.lake/build/lib/lean/. "$out/lib/lean/"
     mkdir -p "$out/share/lean-native"
     cp -r runtime "$out/share/lean-native/"
+    # The release clang assumes /usr/include. Give the driver its Lean
+    # headers and libraries but let it resolve clang via the Nix wrapper.
+    mkdir "$out/share/lean-native/sysroot"
+    ln -s ${lean}/{lib,include} "$out/share/lean-native/sysroot/"
     wrapProgram "$out/bin/lean-native" \
       --set LEAN_NATIVE_RUNTIME_DIR "$out/share/lean-native/runtime" \
-      --set LEAN_SYSROOT ${lean} --prefix LEAN_PATH : "$out/lib/lean" \
+      --set LEAN_SYSROOT "$out/share/lean-native/sysroot" --prefix LEAN_PATH : "$out/lib/lean" \
       --prefix PATH : ${
         lib.makeBinPath [
-          lean
           clang
           lld
+          bash
+          binutils
+          coreutils
+          lean
         ]
       } \
       --prefix LD_LIBRARY_PATH : "${lean}/lib/lean:${lean}/lib"

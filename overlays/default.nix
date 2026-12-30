@@ -153,10 +153,43 @@ in
     omarchySrc = inputs.omarchy;
   };
   turbo-lean-guard-shims = final.callPackage ../pkgs/turbo-lean-guard-shims.nix { };
-  # Wave 6 part 1: opt-in lean-infer toolchain. Not referenced by any host until
-  # services.lean-infer.enable (nixosModules.lean-infer). No pi/opencode NPU
-  # endpoint exists in this repo yet (no bonsai / llama-cpp / :8090 / qwen4 wiring).
-  lean-infer = final.callPackage ../pkgs/lean-infer.nix { };
+  mesa-razr-kgsl =
+    (prev.mesa.override {
+      galliumDrivers = [
+        "zink"
+        "llvmpipe"
+        "virgl"
+      ];
+      vulkanDrivers = [ "freedreno" ];
+      vulkanLayers = [ ];
+    }).overrideAttrs
+      (old: {
+        pname = "mesa-razr-kgsl";
+        patches = (old.patches or [ ]) ++ [ ../pkgs/patches/mesa-razr-kgsl.patch ];
+        mesonFlags =
+          (builtins.filter (
+            f:
+            !(final.lib.hasPrefix "-Dgallium-rusticl=" f)
+            && !(final.lib.hasPrefix "-Dtools=" f)
+            && !(final.lib.hasPrefix "-Dteflon=" f)
+          ) (old.mesonFlags or [ ]))
+          ++ [
+            "-Dgallium-rusticl=false"
+            "-Dtools="
+            "-Dteflon=false"
+          ];
+        postInstall = (old.postInstall or "") + "\nmkdir -p $spirv2dxil $opencl $cross_tools\n";
+        postFixup = builtins.replaceStrings [ " $opencl/lib/libRusticlOpenCL.so" ] [ "" ] (
+          old.postFixup or ""
+        );
+      });
+  # Opt-in lean-infer toolchain + relocatable Android-host /data/local/linfer Razr bundle.
+  lean-infer = (final.callPackage ../pkgs/lean-infer.nix { }).overrideAttrs (old: {
+    passthru = (old.passthru or { }) // {
+      razrHostBundle = final.lean-infer-razr-host;
+    };
+  });
+  lean-infer-razr-host = final.callPackage ../pkgs/lean-infer-razr-host.nix { };
   opencode-v2 = final.callPackage ../pkgs/opencode-v2.nix { };
   # Pi 1.9.0 adds the Google AI Ultra plan sign-in (`google-ai-ultra/*`, earendil-works/pi#12614).
   pi-coding-agent = prev.pi-coding-agent.overrideAttrs (

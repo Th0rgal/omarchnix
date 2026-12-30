@@ -15,14 +15,14 @@
   withHexagon ? true,
 }:
 let
-  version = "0.1.0-7a7929b";
+  version = "0.1.0-727365e";
 
-  # Pinned to lfglabs-dev/lean-infer (resident unified-memory Vulkan + mixed 2/3/4-bit + reversed v79 HMX).
+  # Pinned to lfglabs-dev/lean-infer (resident unified-memory Vulkan + lazy-load/idle-unload + mobile /health + mixed HQ2/3).
   src = fetchFromGitHub {
     owner = "lfglabs-dev";
     repo = "lean-infer";
-    rev = "7a7929b22f8a71bf7ff452444f09066cb577f0ac";
-    hash = "sha256-9p0Mp3xWkTGFuaTtEowZV39ysyVJ0kCg6q0WixKhAzM=";
+    rev = "727365e64e7b7d4c5fcbd96bd4931b8eb16a56e3";
+    hash = "sha256-ZoXev1XqYkHyZgANFvT3VuO+NWlPIUqfr3omotpn7rs=";
   };
 
   # Require revs from lakefile.lean / lake-manifest.json at that commit

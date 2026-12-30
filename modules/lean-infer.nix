@@ -19,6 +19,15 @@ let
       "--prefix-entries"
       (toString cfg.prefixEntries)
     ]
+    ++ lib.optionals (cfg.servedModelName != null) [
+      "--served-model-name"
+      cfg.servedModelName
+    ]
+    ++ lib.optional cfg.lazyLoad "--lazy-load"
+    ++ lib.optionals (cfg.idleUnloadSec > 0) [
+      "--idle-unload-sec"
+      (toString cfg.idleUnloadSec)
+    ]
     ++ lib.optional cfg.cdspPassthrough "--cdsp"
     ++ cfg.extraArgs
   );
@@ -97,6 +106,23 @@ in
       type = lib.types.ints.unsigned;
       default = 0;
       description = "UFS prefix-cache entries passed to `--prefix-entries`.";
+    };
+
+    servedModelName = lib.mkOption {
+      type = lib.types.nullOr lib.types.str;
+      default = null;
+      description = "Optional canonical model ID passed to `--served-model-name` (e.g. `qwen4-35b-a3b-heretic-v3`).";
+    };
+
+    lazyLoad = lib.mkEnableOption ''
+      lazy model loading (`--lazy-load`): bind `host:port` immediately with 0 MiB
+      resident model RAM and open `--model` transparently on the first inference request
+    '';
+
+    idleUnloadSec = lib.mkOption {
+      type = lib.types.ints.unsigned;
+      default = 0;
+      description = "Idle timeout in seconds (`--idle-unload-sec`) after which the resident model session is unloaded (0 disables).";
     };
 
     extraArgs = lib.mkOption {

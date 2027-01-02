@@ -618,6 +618,10 @@ impl AppNapController {
             }
         }
 
+        // A scope can lose its final window during the grace period, before it
+        // ever enters states. Reopening it must start a fresh grace period.
+        self.hidden_since.retain(|cg, _| cg_visible.contains_key(cg));
+
         // Thaw any previously managed cgroup that no longer has clients or became visible
         let tracked: Vec<PathBuf> = self.states.keys().cloned().collect();
         for cg in tracked {
@@ -703,6 +707,12 @@ impl AppNapController {
 fn is_relevant_hypr_event(line: &str) -> bool {
     line.starts_with("workspace>>")
         || line.starts_with("workspacev2>>")
+        || line.starts_with("monitoradded>>")
+        || line.starts_with("monitoraddedv2>>")
+        || line.starts_with("monitorremoved>>")
+        || line.starts_with("monitorremovedv2>>")
+        || line.starts_with("moveworkspace>>")
+        || line.starts_with("moveworkspacev2>>")
         || line.starts_with("focusedmon>>")
         || line.starts_with("focusedmonv2>>")
         || line.starts_with("activewindowv2>>")
@@ -876,6 +886,15 @@ mod tests {
         assert!(is_freeze_eligible("claude-desktop"));
         assert!(is_freeze_eligible("vesktop"));
         assert!(is_freeze_eligible("Cursor"));
+    }
+
+    #[test]
+    fn monitor_topology_changes_refresh_visibility() {
+        for event in ["monitoradded", "monitoraddedv2", "monitorremoved",
+                      "monitorremovedv2", "moveworkspace", "moveworkspacev2"] {
+            assert!(is_relevant_hypr_event(&format!("{event}>>1,DP-1")));
+        }
+        assert!(!is_relevant_hypr_event("windowtitle>>workspace"));
     }
 
     #[test]

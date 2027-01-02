@@ -200,9 +200,9 @@ def report(db, start, end, kernels=False, before=None, after=None):
             activity[name] += cpu * min(t - start, window)
         if cpu >= 1:
             apps[t].append(name)
-    # The collector computes CPU deltas over the interval ending at each app snapshot.
-    app_times = iter(sorted(apps))
-    observation = next(app_times, None)
+    # CPU deltas describe a window ending at a scan, not the next 40 seconds
+    # of arbitrary activity. Keep only the recent power intervals until then.
+    pending = collections.deque()
     archived = Average()
     first = db.execute("SELECT MIN(ts) FROM samples").fetchone()[0]
     cutoff = min(end, first if first is not None else end)
@@ -221,15 +221,13 @@ def report(db, start, end, kernels=False, before=None, after=None):
     for row in db.execute("SELECT * FROM samples WHERE ts BETWEEN ? AND ? ORDER BY ts", (start - 610, end)):
         t = row["ts"]
         prev, last = last, row
-        while observation is not None and observation < t:
-            observation = next(app_times, None)
         if t <= start:
             continue
         samples += 1
         detail = json.loads(row["details"] or "{}")
         health = {k: detail.get(k) for k in ("cycles", "design_wh", "health_pct", "charge_cap_pct",
                   "status", "usb_sources", "usb_sinks", "usb_devices", "usb_ports", "remarkable", "lux",
-                  "light_populated", "nap_populated")}
+                  "light_populated", "nap_populated", "collector_installed")}
         health.update(ts=t, full_wh=row["full_wh"], usb_output_w=None)
         if row["full_wh"] and health["design_wh"]:
             health["health_pct"] = round(100 * row["full_wh"] / health["design_wh"], 2)
@@ -237,6 +235,7 @@ def report(db, start, end, kernels=False, before=None, after=None):
         context = {k: row[k] for k in fields}
         software = versions.get((row["boot"], row["generation"]), {})
         context["software"] = software
+        context["collector_installed"] = detail.get("collector_installed")
         if previous != context:
             changes.append(dict(ts=t, **context))
             previous = context
@@ -245,7 +244,8 @@ def report(db, start, end, kernels=False, before=None, after=None):
                 or prev["boot"] != row["boot"] or abs(t - prev["ts"] - row["dt"]) > 2):
             continue
         watts = row["watts"] + (prev["watts"] - row["watts"]) * dt / (2 * row["dt"])
-        same = conditions(detail) == conditions(json.loads(prev["details"] or "{}"))
+        prior = json.loads(prev["details"] or "{}")
+        same = conditions(detail) == conditions(prior)
         if same and prev["ac"] == row["ac"] and row["ac"] in (0, 1) and isinstance(detail.get("dpms"), int) and detail["dpms"] >= 0:
             supply = "AC" if row["ac"] else "Battery"
             screen = "on" if detail["dpms"] else "off"
@@ -270,17 +270,41 @@ def report(db, start, end, kernels=False, before=None, after=None):
         if not label:
             continue
         group = groups.setdefault(label, collections.defaultdict(Exposure))
+        # Keep preview energy in history, but never assign it to the installed revision.
+        # Older samples without provenance can still match other historical samples.
+        installed = detail.get("collector_installed", "legacy")
+        if installed not in (1, "legacy") or installed != prior.get("collector_installed", "legacy"):
+            continue
         # No guessing through missing application observations or offline sensors.
-        if (observation is None or observation - t > 40 or
-                any(row[k] is None for k in ("brightness", "temp", "ac", "displays", "profile", "e_pct", "p_pct"))
+        if (any(row[k] is None for k in ("brightness", "temp", "ac", "displays", "profile", "e_pct", "p_pct"))
                 or detail.get("dpms") is None):
             continue
-        key = (conditions(detail), row["ac"], int(row["brightness"] // 10), row["displays"], detail["dpms"],
-               row["profile"], int(row["temp"] // 5), tuple(sorted(apps[observation][:2])),
+        key = (installed, conditions(detail), row["ac"], int(row["brightness"] // 10), row["displays"], detail["dpms"],
+               row["profile"], int(row["temp"] // 5),
                int(row["e_pct"] // 10), int(row["p_pct"] // 5),
                None if row["gpu_pct"] is None else int(row["gpu_pct"] // 5),
                detail.get("online"), detail.get("boost"), detail.get("e_max_khz"), detail.get("p_max_khz"))
-        group[key].record(t, dt, watts)
+        # A skipped interval breaks continuity. A scan with no busy app also
+        # closes the window, so the next busy scan cannot inherit idle time.
+        if pending and (prev["ts"] != pending[-1][0] or "apps_seconds" in prior or prev["ts"] in apps):
+            pending.clear()
+        while pending and t - pending[0][0] > 40:
+            pending.popleft()
+        pending.append((t, dt, watts, key))
+        if t not in apps:
+            continue
+        # Older records lack an explicit duration. Use only the ending sample.
+        window = detail.get("apps_seconds", row["dt"])
+        if window is None or not 0 < window <= 40:
+            continue
+        # Reject the entire snapshot if it straddled a transition. Timestamps
+        # are integer seconds, while the scan duration is measured to milliseconds.
+        if pending[0][0] - pending[0][1] > t - window + 1:
+            continue
+        names = tuple(sorted(apps[t][:2]))
+        for at, duration, draw, bucket in pending:
+            if at - duration >= t - window - 1:
+                group[bucket + (names,)].record(at, duration, draw)
     def events(table):
         return [dict(r) for r in db.execute(f"SELECT * FROM {table} WHERE ts>? AND ts<=? ORDER BY ts", (start, end))]
     runtime = []
@@ -325,6 +349,10 @@ def application_rows(d):
     return [(a["name"], f"{a['cpu_score'] / total:.1%}") for a in d["apps"] if total]
 
 
+def collector_status(value):
+    return {1: "Installed collector", 0: "Different collector"}.get(value, "Collector identity unknown")
+
+
 def battery_rows(d):
     h = d["battery"]
     if not h:
@@ -335,6 +363,7 @@ def battery_rows(d):
              "Output watts unavailable")]
     rows.append(("Service cgroups populated", "Light " + fmt(h["light_populated"]),
                  "App Nap " + fmt(h["nap_populated"])))
+    rows.append(("Running collector", collector_status(h.get("collector_installed"))))
     for port in h["usb_ports"] or []:
         rows.append(("Port " + str(port["port"]), port["role"], "Limit only", fmt(port["limit_w"], " W")))
     rows.append(("Daily last sample", "Full Wh", "Cycles", "Capacity vs design"))
@@ -356,7 +385,7 @@ def sections(d):
         "sleep": ("Sleep • approximate battery loss", [(stamp(r["ts"]), fmt(r["seconds"], " s"),
                  fmt(r["wh"], " Wh"), r["wake"]) for r in d["sleeps"]]),
         "changes": ("Configuration timeline", [(stamp(r["ts"]), r["software"].get("booted-kernel", r["kernel"]), r["generation"], r["profile"],
-                     {0: "Battery", 1: "AC"}.get(r["ac"], "—")) for r in d["changes"]])
+                     {0: "Battery", 1: "AC"}.get(r["ac"], "—"), collector_status(r.get("collector_installed"))) for r in d["changes"]])
     }
 
 

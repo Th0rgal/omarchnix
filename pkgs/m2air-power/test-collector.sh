@@ -24,6 +24,7 @@ with tempfile.TemporaryDirectory() as work:
     assert "boost" in json.loads(b["details"])
     details = json.loads(b["details"])
     assert details["usb_output_w"] is None
+    assert details["collector_installed"] in (None, 0, 1)
     assert details["collector_cpu_pct"] >= 0
     assert json.loads(a["details"])["collector_cpu_pct"] is None
     assert details["collector_rss_kib"] > 0

@@ -75,6 +75,20 @@ class PowerTest(unittest.TestCase):
             self.db.execute("ROLLBACK TO change")
             self.db.execute("RELEASE change")
 
+    def test_preview_energy_is_retained_but_not_credited_to_a_generation(self):
+        for t in range(10, 300, 10):
+            self.sample(t, 10, 5, "a" if t <= 150 else "b")
+        baseline = cli.report(self.db, 0, 300)
+        for value in (None, 0, 1):
+            self.db.execute("UPDATE samples SET details=json_set(details,'$.collector_installed',?) WHERE generation='b'", (value,))
+            report = cli.report(self.db, 0, 300)
+            self.assertEqual(report["comparison"]["matched_seconds"], 0)
+            self.assertEqual(report["watts"], baseline["watts"])
+        self.db.execute("UPDATE samples SET details=json_set(details,'$.collector_installed',1)")
+        self.assertEqual(cli.report(self.db, 0, 300)["comparison"], baseline["comparison"])
+        self.db.execute("UPDATE samples SET details=json_set(details,'$.collector_installed',0)")
+        self.assertEqual(cli.report(self.db, 0, 300)["comparison"]["matched_seconds"], 0)
+
     def test_matching(self):
         for t in range(10, 300, 10):
             self.sample(t, 10, 4 if t <= 150 else 8, "a" if t <= 150 else "b")
@@ -94,6 +108,24 @@ class PowerTest(unittest.TestCase):
         self.assertLess(c["ci95_w"][0], c["delta_w"])
         self.assertEqual(c, cli.report(self.db, 0, 9600)["comparison"])
         self.assertNotIn("ci95_w", cli.report(self.db, 4500, 5100)["comparison"])
+
+    def test_app_snapshots_only_cover_their_own_stable_intervals(self):
+        for t in range(10, 171, 10):
+            self.sample(t, 10, 5, "a" if t <= 80 else "b")
+        self.db.executescript("""
+            DELETE FROM apps WHERE ts NOT IN (40,80,100,130,170);
+            UPDATE samples SET details=json_set(details,'$.apps_seconds',20)
+                WHERE ts IN (40,80,100,130,170);
+        """)
+        # A has 20 s each at 40 and 80. The scan ending at 100 straddles
+        # the generation switch, so B has only the scans at 130 and 170.
+        report = cli.report(self.db, 0, 170)
+        self.assertEqual(report["comparison"]["matched_seconds"], 40)
+        self.assertEqual(report["seconds"], 160)
+        self.db.execute("DELETE FROM apps WHERE ts=130")
+        report = cli.report(self.db, 0, 170)
+        self.assertEqual(report["comparison"]["matched_seconds"], 20)
+        self.assertEqual(report["seconds"], 160)
 
     def test_switch_rates_and_weighted_cpu(self):
         self.sample(30, 10, 6)

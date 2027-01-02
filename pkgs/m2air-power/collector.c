@@ -641,6 +641,14 @@ static double populated(const char *unit) {
 }
 
 static void environment_metrics(sqlite3_str *s, double full, double dt) {
+  // Rebuilds can switch /run/current-system while an old service keeps running.
+  // Compare file identities without storing executable paths or process arguments.
+  struct stat running, installed;
+  double matches = NAN;
+  if (!stat("/proc/self/exe", &running) &&
+      !stat("/run/current-system/sw/bin/m2air-telemetry", &installed))
+    matches = running.st_dev == installed.st_dev && running.st_ino == installed.st_ino;
+  metric(s, "collector_installed", matches);
   static double previous_cpu;
   double cpu = seconds(CLOCK_PROCESS_CPUTIME_ID);
   metric(s, "collector_cpu_pct", rate(cpu, previous_cpu, dt) * 100);

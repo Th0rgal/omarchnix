@@ -74,7 +74,7 @@ static const char *linkname(const char *path, char buf[256]) {
   char *p = strrchr(buf, '/');
   return p ? p + 1 : buf;
 }
-static char rails[3][256], light[256], gpu[256];
+static char rails[3][256], light[256], gpu[256], als[256];
 static void discover(void) {
   glob_t g = {0};
   glob("/sys/class/hwmon/hwmon*/power*_label", 0, NULL, &g);
@@ -95,6 +95,17 @@ static void discover(void) {
   globfree(&g);
   if (!glob("/sys/class/drm/card*/device/agx_stats", 0, NULL, &g))
     snprintf(gpu, sizeof gpu, "%s", g.gl_pathv[0]);
+  globfree(&g);
+  glob("/sys/bus/iio/devices/iio:device*/name", 0, NULL, &g);
+  for (size_t i = 0; i < g.gl_pathc; i++) {
+    char name[64];
+    line(name, sizeof name, g.gl_pathv[i]);
+    if (!strcmp(name, "aop-sensors-als")) {
+      *strrchr(g.gl_pathv[i], '/') = 0;
+      snprintf(als, sizeof als, "%s/in_illuminance_input", g.gl_pathv[i]);
+      break;
+    }
+  }
   globfree(&g);
 }
 static int screens(int *lit) {
@@ -508,6 +519,154 @@ static void metric(sqlite3_str *s, const char *key, double v) {
   else
     sqlite3_str_appendall(s, "null");
 }
+// J413 Type-C ports and their TPS supplies share an I2C controller.
+// current_now can mirror current_max even on an offline source. Neither
+// is a meter. Only report an online sink's negotiated input ceiling.
+static double input_limit(const char *port) {
+  char pattern[512];
+  snprintf(pattern, sizeof pattern, "%s/../../power_supply/tps6598x-*", port);
+  glob_t g = {0};
+  double limit = NAN;
+  if (!glob(pattern, 0, NULL, &g) && g.gl_pathc == 1) {
+    const char *s = g.gl_pathv[0];
+    if (number("%s/online", s) == 1) {
+      double uv = number("%s/voltage_now", s), ua = number("%s/current_max", s);
+      if (uv > 0 && ua > 0)
+        limit = uv * ua / 1e12;
+    }
+  }
+  globfree(&g);
+  return limit;
+}
+
+static void usb_metrics(sqlite3_str *s, const char *root) {
+  char pattern[512], path[512], value[64];
+  glob_t g = {0};
+  int sources = 0, sinks = 0, connected = 0;
+  snprintf(pattern, sizeof pattern, "%s/class/typec/port[0-9]", root);
+  int known = !glob(pattern, 0, NULL, &g);
+  sqlite3_str_appendall(s, ",\"usb_ports\":[");
+  for (size_t i = 0; i < g.gl_pathc; i++) {
+    const char *port = g.gl_pathv[i];
+    snprintf(path, sizeof path, "%s-partner", port);
+    if (access(path, F_OK)) {
+      if (errno != ENOENT)
+        known = 0;
+      continue;
+    }
+    snprintf(path, sizeof path, "%s/power_role", port);
+    line(value, sizeof value, path);
+    int source = strstr(value, "[source]") != NULL;
+    int sink = strstr(value, "[sink]") != NULL;
+    if (source == sink)
+      known = 0;
+    sources += source;
+    sinks += sink;
+    sqlite3_str_appendf(s, "%s{\"port\":%d,\"role\":\"%s\"",
+                        connected++ ? "," : "", port[strlen(port) - 1] - '0',
+                        source == sink ? "unknown"
+                        : source       ? "source"
+                                       : "sink");
+    metric(s, "limit_w", sink && !source ? input_limit(port) : NAN);
+    sqlite3_str_appendall(s, "}");
+  }
+  globfree(&g);
+  sqlite3_str_appendall(s, "],\"usb_output_w\":null");
+  metric(s, "usb_sources", known ? sources : NAN);
+  metric(s, "usb_sinks", known ? sinks : NAN);
+
+  // Count devices (including hubs), excluding root hubs and interfaces.
+  // Only persist a boolean for the known tablet, never arbitrary strings,
+  // bus addresses, serial numbers or USB identifiers.
+  snprintf(pattern, sizeof pattern, "%s/bus/usb/devices", root);
+  if (access(pattern, R_OK | X_OK))
+    return;
+  snprintf(pattern, sizeof pattern, "%s/bus/usb/devices/[0-9]*-*", root);
+  int rc = glob(pattern, GLOB_ERR, NULL, &g);
+  int devices = 0, suspended = 0, tablet = 0, pm_known = 1, ids_known = 1;
+  for (size_t i = 0; i < g.gl_pathc; i++) {
+    const char *dev = g.gl_pathv[i];
+    if (strchr(strrchr(dev, '/'), ':'))
+      continue;
+    devices++;
+    snprintf(path, sizeof path, "%s/power/runtime_status", dev);
+    line(value, sizeof value, path);
+    if (!strcmp(value, "suspended"))
+      suspended++;
+    else if (strcmp(value, "active"))
+      pm_known = 0;
+    // Match the observed reMarkable 2 USB mode. A different mode may
+    // enumerate separately. No serial or free-form descriptors are read.
+    snprintf(path, sizeof path, "%s/idVendor", dev);
+    line(value, sizeof value, path);
+    if (!*value)
+      ids_known = 0;
+    if (!strcasecmp(value, "04b3")) {
+      snprintf(path, sizeof path, "%s/idProduct", dev);
+      line(value, sizeof value, path);
+      if (!*value)
+        ids_known = 0;
+      if (!strcmp(value, "4010"))
+        tablet = 1;
+    }
+  }
+  globfree(&g);
+  if (!rc || rc == GLOB_NOMATCH) {
+    metric(s, "usb_devices", devices);
+    metric(s, "usb_suspended", pm_known ? suspended : NAN);
+    metric(s, "remarkable", ids_known || tablet ? tablet : NAN);
+  }
+}
+
+// Presence of running tasks is a lifecycle diagnostic, not service health.
+static double populated(const char *unit) {
+  char path[256];
+  snprintf(path, sizeof path,
+           "/sys/fs/cgroup/user.slice/user-%u.slice/user@%u.service/app.slice",
+           getuid(), getuid());
+  if (access(path, X_OK))
+    return NAN;
+  size_t len = strlen(path);
+  snprintf(path + len, sizeof path - len, "/%s.service/cgroup.events", unit);
+  FILE *f = fopen(path, "r");
+  if (!f)
+    return errno == ENOENT ? 0 : NAN;
+  char field[64];
+  double n, result = NAN;
+  while (fscanf(f, "%63s %lf", field, &n) == 2)
+    if (!strcmp(field, "populated"))
+      result = n;
+  fclose(f);
+  return result;
+}
+
+static void environment_metrics(sqlite3_str *s, double full, double dt) {
+  static double previous_cpu;
+  double cpu = seconds(CLOCK_PROCESS_CPUTIME_ID);
+  metric(s, "collector_cpu_pct", rate(cpu, previous_cpu, dt) * 100);
+  previous_cpu = cpu;
+  FILE *f = fopen("/proc/self/statm", "r");
+  double pages;
+  if (f) {
+    if (fscanf(f, "%*s %lf", &pages) == 1)
+      metric(s, "collector_rss_kib", pages * sysconf(_SC_PAGESIZE) / 1024);
+    fclose(f);
+  }
+  double design = number(BAT "energy_full_design") / 1e6;
+  metric(s, "design_wh", design);
+  metric(s, "health_pct", design > 0 && full > 0 ? 100 * full / design : NAN);
+  metric(s, "cycles", number(BAT "cycle_count"));
+  metric(s, "charge_cap_pct", number(BAT "charge_control_end_threshold"));
+  double lux = als[0] ? number("%s", als) : NAN;
+  metric(s, "lux", lux >= 0 ? lux : NAN);
+  double keyboard = number("/sys/class/leds/kbd_backlight/brightness");
+  double max = number("/sys/class/leds/kbd_backlight/max_brightness");
+  metric(s, "keyboard_raw", keyboard);
+  metric(s, "keyboard_pct", max > 0 ? keyboard * 100 / max : NAN);
+  metric(s, "light_populated", populated("m2air-light"));
+  metric(s, "nap_populated", populated("omarchnix-app-napd"));
+  usb_metrics(s, "/sys");
+}
 // Pin the Nix store identities, even if the kernel release string has
 // stayed constant across rebuilds. Only public system symlinks are read.
 static void software(const char *boot, const char *generation) {
@@ -691,8 +850,8 @@ int main(int argc, char **argv) {
     metric(details, "gpu_temp_scale", gscale);
     metric(details, "boost", number(CPU "cpufreq/boost"));
     metric(details, "ctxt", rate(c.ctxt, old.ctxt, dt));
-    metric(details, "design_wh", number(BAT "energy_full_design") / 1e6);
-    metric(details, "cycles", number(BAT "cycle_count"));
+    double full = number(BAT "energy_full") / 1e6;
+    environment_metrics(details, full, dt);
     for (size_t i = 0; i < N(keys); i++)
       metric(details, keys[i], rate(c.io[i], old.io[i], dt));
     double usage[2], idle[2];
@@ -744,7 +903,7 @@ int main(int argc, char **argv) {
                        ac,
                        fabs(number(BAT "power_now") / 1e6),
                        wh,
-                       number(BAT "energy_full") / 1e6,
+                       full,
                        number(BAT "capacity"),
                        number("%s/brightness", light) * 100 /
                            number("%s/max_brightness", light),

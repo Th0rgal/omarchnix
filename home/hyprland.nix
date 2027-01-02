@@ -459,6 +459,10 @@ let
     ]
   ) workspaceIndices;
 
+  configuredMonitors = lib.filter (rule: rule ? output) (
+    lib.toList (config.wayland.windowManager.hyprland.settings.monitor or [ ])
+  );
+
   # Wrap hl.monitor (as Omarchy's wide-gamut.lua does for cm) so a bitdepth
   # survives every later rule, from the config or a `hyprctl eval` command.
   monitorBitdepthLua = lib.optionalString (cfg.monitorBitdepth != { }) ''
@@ -487,6 +491,10 @@ let
           rule.bitdepth = depth_for(rule.output or "")
         end
         return monitor(rule)
+      end
+      -- Rules from settings.monitor ran before the wrap: send those again.
+      for _, rule in ipairs(${lib.generators.toLua { } configuredMonitors}) do
+        if rule.bitdepth == nil and depth_for(rule.output) then hl.monitor(rule) end
       end
     end
   '';
@@ -943,6 +951,56 @@ let
           return w, h
         end
 
+        local function covers_origin(m, x, y)
+          local w, h = logical_size(m)
+          return x <= 0 and y <= 0 and x + w > 0 and y + h > 0
+        end
+
+        -- Another display may be plugged into the same port next, so rules and
+        -- positions belong to the display. Two equal ones only differ by port.
+        local function monitor_rule_name(m)
+          local description = m.description or ""
+          if description == "" then return m.name end
+          for _, other in ipairs(hl.get_monitors()) do
+            if other.name ~= m.name and other.description == description then return m.name end
+          end
+          return "desc:" .. description
+        end
+
+        -- Positions from before the shift, by rule name.
+        local shifted = {}
+
+        -- A later rule replaces an earlier one, so it has to carry the monitor's
+        -- current settings along.
+        local function move_monitor(m, x, y)
+          hl.monitor({
+            output = monitor_rule_name(m),
+            mode = string.format("%dx%d@%.3f", m.width, m.height, m.refresh_rate),
+            scale = string.format("%.6f", m.scale),
+            transform = m.transform,
+            position = string.format("%dx%d", x, y),
+          })
+        end
+
+        local function restore_shifted_monitors()
+          local mons = hl.get_monitors()
+          local covered = false
+          for _, m in ipairs(mons) do
+            local origin = shifted[monitor_rule_name(m)] or m
+            covered = covered or covers_origin(m, origin.x, origin.y)
+          end
+          if not covered then return end
+
+          for _, m in ipairs(mons) do
+            local name = monitor_rule_name(m)
+            local origin = shifted[name]
+            if origin then
+              move_monitor(m, origin.x, origin.y)
+              shifted[name] = nil
+            end
+          end
+        end
+
         local function normalize_monitor_origin()
           local mons = {}
           for _, m in ipairs(hl.get_monitors()) do
@@ -954,10 +1012,7 @@ let
 
           local min_x, min_y = nil, nil
           for _, m in ipairs(mons) do
-            local lw, lh = logical_size(m)
-            if m.x <= 0 and m.y <= 0 and (m.x + lw) > 0 and (m.y + lh) > 0 then
-              return
-            end
+            if covers_origin(m, m.x, m.y) then return end
             if min_x == nil or m.x < min_x then min_x = m.x end
             if min_y == nil or m.y < min_y then min_y = m.y end
           end
@@ -977,17 +1032,17 @@ let
           for _, m in ipairs(mons) do
             local nx = math.floor((m.x - min_x) + 0.5)
             local ny = math.floor((m.y - min_y) + 0.5)
-            hl.monitor({
-              output = m.name,
-              position = tostring(nx) .. "x" .. tostring(ny),
-            })
+            local name = monitor_rule_name(m)
+            shifted[name] = shifted[name] or { x = m.x, y = m.y }
+            move_monitor(m, nx, ny)
           end
         end
 
         local function reconcile_monitor_origin(reapply_saved)
-          -- When an external display is plugged back in after shifting eDP-1
-          -- to 0x0, re-apply Omarchy's saved layout across all connected
-          -- monitors first so the multi-monitor arrangement is restored.
+          -- When a display is plugged back in after a shift, put the monitors
+          -- back and re-apply Omarchy's saved layout first so the multi-monitor
+          -- arrangement is restored.
+          if reapply_saved then restore_shifted_monitors() end
           if reapply_saved and o and o.monitor_settings and o.monitor_settings.apply then
             pcall(o.monitor_settings.apply, false)
           end

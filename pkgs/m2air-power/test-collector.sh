@@ -22,6 +22,15 @@ with tempfile.TemporaryDirectory() as work:
     assert 0 < b["dt"] < 4 and b["ts"] > a["ts"]
     assert a['e_pct'] is None and a['irq'] is None
     assert "boost" in json.loads(b["details"])
+    details = json.loads(b["details"])
+    assert details["usb_output_w"] is None
+    assert details["collector_cpu_pct"] >= 0
+    assert json.loads(a["details"])["collector_cpu_pct"] is None
+    assert details["collector_rss_kib"] > 0
+    if b["full_wh"] and details["design_wh"]:
+        assert abs(details["health_pct"] - 100*b["full_wh"]/details["design_wh"]) < .01
+    else:
+        assert details["health_pct"] is None
     assert json.loads(a["details"])["apps_seconds"] == 0
     assert abs(json.loads(b["details"])["apps_seconds"] - b["dt"]) < .001
     assert "never-log-anything-else" not in str(list(map(tuple, con.execute("select * from samples"))))
@@ -58,13 +67,40 @@ PY
 if [[ -n ${CC:-} ]]; then
   temp=$(mktemp -d)
   trap 'rm -rf "$temp"' EXIT
+  # Synthetic controller tree. The unattached port and offline current values
+  # must not inflate counts or produce fake delivered watts.
+  mkdir -p "$temp/class/typec/port"{0,0-partner,1,1-partner,2} \
+    "$temp/class/power_supply/tps6598x-test" \
+    "$temp/bus/usb/devices/"{1-1,2-2,2-2:1.0,usb1}/power
+  echo '[sink] source' >"$temp/class/typec/port0/power_role"
+  echo 'sink [source]' >"$temp/class/typec/port1/power_role"
+  echo '[source]' >"$temp/class/typec/port2/power_role"
+  supply="$temp/class/power_supply/tps6598x-test"
+  echo 1 >"$supply/online"
+  echo 20000000 >"$supply/voltage_now"
+  echo 3260000 >"$supply/current_max"
+  echo 3260000 >"$supply/current_now"
+  echo 04b3 >"$temp/bus/usb/devices/1-1/idVendor"
+  echo 4010 >"$temp/bus/usb/devices/1-1/idProduct"
+  echo 1234 >"$temp/bus/usb/devices/2-2/idVendor"
+  echo never-log-my-private-name >"$temp/bus/usb/devices/2-2/manufacturer"
+  echo active >"$temp/bus/usb/devices/1-1/power/runtime_status"
+  echo suspended >"$temp/bus/usb/devices/2-2/power/runtime_status"
   "$CC" -std=gnu11 -I"$(dirname "$0")" -x c - -lsqlite3 -lm -o "$temp/hourly" <<'C'
 #define main daemon_main
 #include "collector.c"
 #undef main
-int main(void) {
+int main(int argc, char **argv) {
+  if (argc != 2) return 1;
   check(sqlite3_open(":memory:", &db));
   init();
+  sqlite3_str *details = sqlite3_str_new(db);
+  sqlite3_str_appendall(details, "{\"test\":1");
+  usb_metrics(details, argv[1]);
+  sqlite3_str_appendall(details, "}");
+  char *json = sqlite3_str_finish(details);
+  puts(json);
+  sqlite3_free(json);
   // Same modulo 16384, reversed live traversal order, two sandbox layers.
   struct task tasks[] = {
     {16408, 21, 5, 2, classify("WPEWebProcess")},
@@ -107,5 +143,30 @@ int main(void) {
   return 0;
 }
 C
-  "$temp/hourly"
+  "$temp/hourly" "$temp" >"$temp/attached"
+  echo 0 >"$supply/online"
+  echo invalid >"$temp/class/typec/port1/power_role"
+  "$temp/hourly" "$temp" >"$temp/offline"
+  "$temp/hourly" "$temp/missing" >"$temp/missing-sysfs"
+  python3 - "$temp" <<'PY'
+import json, sys
+from pathlib import Path
+root = Path(sys.argv[1])
+def read(name):
+    text = (root/name).read_text()
+    assert 'never-log' not in text and '04b3' not in text and '4010' not in text
+    return json.loads(text)
+a = read('attached')
+assert a['usb_ports'] == [
+    dict(port=0, role='sink', limit_w=65.2),
+    dict(port=1, role='source', limit_w=None)]
+assert a['usb_sources'] == a['usb_sinks'] == 1
+assert a['usb_output_w'] is None
+assert a['usb_devices'] == 2 and a['usb_suspended'] == 1 and a['remarkable'] == 1
+b = read('offline')
+assert b['usb_ports'][0]['limit_w'] is None and b['usb_ports'][1]['role'] == 'unknown'
+assert b['usb_sources'] is None and b['usb_sinks'] is None
+c = read('missing-sysfs')
+assert c['usb_sources'] is None and c['usb_sinks'] is None and c.get('usb_devices') is None
+PY
 fi

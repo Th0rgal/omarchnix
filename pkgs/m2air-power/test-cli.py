@@ -47,6 +47,34 @@ class PowerTest(unittest.TestCase):
         self.assertAlmostEqual(d["wh"], 300 / 3600, places=4)
         self.assertEqual(len(d["history"]), 2)
 
+    def test_battery_and_usb(self):
+        for t in range(10, 801, 10):
+            self.sample(t, 10, 8)
+        self.db.execute("""UPDATE samples SET full_wh=40,details=json_set(details,
+                         '$.design_wh',50,'$.cycles',800,'$.usb_sources',0)""")
+        d = cli.report(self.db, 0, 800)
+        self.assertEqual(d["battery"]["health_pct"], 80)
+        self.assertEqual(d["modes"][0]["current_h"], 4)
+        self.assertEqual(d["modes"][0]["new_h"], 5.26)
+        self.assertIsNone(d["battery"]["usb_output_w"])
+        self.assertIn("Output watts unavailable", cli.page(d, ""))
+        self.db.execute("UPDATE samples SET details=json_set(details,'$.usb_sources',1) WHERE ts>400")
+        modes = cli.report(self.db, 0, 800)["modes"]
+        self.assertEqual(len(modes), 2)
+        self.assertEqual(sum(m["seconds"] for m in modes), 780)
+        self.assertTrue(all(m["current_h"] is None for m in modes))
+
+    def test_distinct_power_contexts(self):
+        for t in range(10, 300, 10):
+            self.sample(t, 10, 5, "a" if t <= 150 else "b")
+        for field, value in (("usb_sources", 1), ("remarkable", 0), ("status", "Charging")):
+            self.db.execute("SAVEPOINT change")
+            self.db.execute("UPDATE samples SET details=json_set(details,?,?) WHERE generation='b'",
+                            ("$." + field, value))
+            self.assertEqual(cli.report(self.db, 0, 300)["comparison"]["matched_seconds"], 0)
+            self.db.execute("ROLLBACK TO change")
+            self.db.execute("RELEASE change")
+
     def test_matching(self):
         for t in range(10, 300, 10):
             self.sample(t, 10, 4 if t <= 150 else 8, "a" if t <= 150 else "b")

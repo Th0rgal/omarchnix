@@ -7,6 +7,14 @@
 }:
 let
   cfg = config.omarchnix.hardware.m2air;
+  # A daemon-reload adds WantedBy links without pulling new dependencies
+  # into a target that is already active. NixOS runs user activation after
+  # reloading each user manager. Leave login and logout jobs undisturbed.
+  reconcile = target: service: ''
+    if ${pkgs.systemd}/bin/systemctl --user is-active --quiet ${target}.target; then
+      ${pkgs.systemd}/bin/systemctl --user --job-mode=fail start ${service}.service
+    fi
+  '';
   displayCutoutsJson = pkgs.writeText "m2air-display-cutouts.json" (
     builtins.toJSON {
       panels = [
@@ -389,6 +397,10 @@ in
     ))
 
     (lib.mkIf cfg.enable {
+      system.userActivationScripts.m2airPower =
+        lib.optionalString cfg.adaptiveBrightness.enable (reconcile "graphical-session" "m2air-light")
+        + lib.optionalString cfg.telemetry.enable (reconcile "default" "m2air-telemetry");
+
       assertions = [
         {
           assertion = options ? hardware && options.hardware ? asahi;

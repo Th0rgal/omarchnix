@@ -149,6 +149,12 @@ def paired(groups, before=None, after=None):
     return result
 
 
+def conditions(detail):
+    # A missing peripheral inventory is distinct from an observed empty bus.
+    return tuple(detail.get(k) for k in ("status", "dpms", "usb_sources", "usb_sinks",
+                 "usb_devices", "remarkable", "charge_cap_pct")) + (json.dumps(detail.get("usb_ports"), sort_keys=True),)
+
+
 def report(db, start, end, kernels=False, before=None, after=None):
     if start >= end:
         raise ValueError("--since must precede --until")
@@ -156,11 +162,15 @@ def report(db, start, end, kernels=False, before=None, after=None):
     step = next((i for i in [60, 300, 900, 3600, 21600, 86400] if span <= i * 120), 86400)
     timeline = collections.defaultdict(Average)
     power = collections.defaultdict(Average)
+    modes = collections.defaultdict(Average)
+    health = {}
+    daily = {}
     sources = {"ac": Average(), "battery": Average()}
     metrics = ["watts", "heat_w", "gpu_w", "e_idle", "p_idle", "gpu_jobs", "irq",
                "e_pct", "p_pct", "brightness", "temp", "gpu_pct", "gpu_mhz", "ac_w"]
     extras = ["timer_irq", "gpu_irq", "dcp_irq", "wifi_irq", "nvme_irq", "ctxt",
-              "rx", "tx", "swap_in", "swap_out", "memory_psi10", "read_bytes", "write_bytes"]
+              "rx", "tx", "swap_in", "swap_out", "memory_psi10", "read_bytes", "write_bytes",
+              "collector_cpu_pct", "collector_rss_kib", "lux", "keyboard_pct"]
     versions = collections.defaultdict(dict)
     if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='software'").fetchone():
         for boot, gen, name, store in db.execute("SELECT boot,generation,name,store FROM software ORDER BY name"):
@@ -216,6 +226,14 @@ def report(db, start, end, kernels=False, before=None, after=None):
         if t <= start:
             continue
         samples += 1
+        detail = json.loads(row["details"] or "{}")
+        health = {k: detail.get(k) for k in ("cycles", "design_wh", "health_pct", "charge_cap_pct",
+                  "status", "usb_sources", "usb_sinks", "usb_devices", "usb_ports", "remarkable", "lux",
+                  "light_populated", "nap_populated")}
+        health.update(ts=t, full_wh=row["full_wh"], usb_output_w=None)
+        if row["full_wh"] and health["design_wh"]:
+            health["health_pct"] = round(100 * row["full_wh"] / health["design_wh"], 2)
+        daily[t // 86400] = (t, row["full_wh"], health["cycles"], health["health_pct"])
         context = {k: row[k] for k in fields}
         software = versions.get((row["boot"], row["generation"]), {})
         context["software"] = software
@@ -227,7 +245,13 @@ def report(db, start, end, kernels=False, before=None, after=None):
                 or prev["boot"] != row["boot"] or abs(t - prev["ts"] - row["dt"]) > 2):
             continue
         watts = row["watts"] + (prev["watts"] - row["watts"]) * dt / (2 * row["dt"])
-        detail = json.loads(row["details"] or "{}")
+        same = conditions(detail) == conditions(json.loads(prev["details"] or "{}"))
+        if same and prev["ac"] == row["ac"] and row["ac"] in (0, 1) and isinstance(detail.get("dpms"), int) and detail["dpms"] >= 0:
+            supply = "AC" if row["ac"] else "Battery"
+            screen = "on" if detail["dpms"] else "off"
+            usb = detail.get("usb_sources")
+            mode = (supply, screen, detail.get("status"), usb, detail.get("remarkable"))
+            modes[mode].add(dt, watts)
         for k in extras:
             power[k].add(dt, detail.get(k))
         for k in metrics:
@@ -240,7 +264,7 @@ def report(db, start, end, kernels=False, before=None, after=None):
             left = max(bucket, t - dt)
             timeline[bucket].add(pos - left, watts)
             pos = left
-        if any(row[k] != prev[k] for k in fields):
+        if not same or any(row[k] != prev[k] for k in fields):
             continue
         label = software.get("booted-kernel", row["kernel"]) if kernels else row["generation"]
         if not label:
@@ -251,7 +275,7 @@ def report(db, start, end, kernels=False, before=None, after=None):
                 any(row[k] is None for k in ("brightness", "temp", "ac", "displays", "profile", "e_pct", "p_pct"))
                 or detail.get("dpms") is None):
             continue
-        key = (row["ac"], int(row["brightness"] // 10), row["displays"], detail["dpms"],
+        key = (conditions(detail), row["ac"], int(row["brightness"] // 10), row["displays"], detail["dpms"],
                row["profile"], int(row["temp"] // 5), tuple(sorted(apps[observation][:2])),
                int(row["e_pct"] // 10), int(row["p_pct"] // 5),
                None if row["gpu_pct"] is None else int(row["gpu_pct"] // 5),
@@ -259,7 +283,18 @@ def report(db, start, end, kernels=False, before=None, after=None):
         group[key].record(t, dt, watts)
     def events(table):
         return [dict(r) for r in db.execute(f"SELECT * FROM {table} WHERE ts>? AND ts<=? ORDER BY ts", (start, end))]
-    return dict(start=start, end=end, samples=samples, **power["watts"].summary(),
+    runtime = []
+    for (supply, screen, status, usb, tablet), avg in modes.items():
+        draw = avg.mean()
+        def hours(capacity):
+            if (supply == "Battery" and status == "Discharging" and screen == "on"
+                    and avg.seconds >= 600 and draw and draw > 0 and capacity and capacity > 0):
+                return round(0.8 * capacity / draw, 2)
+        runtime.append(dict(supply=supply, screen=screen, status=status, usb_sources=usb,
+                            remarkable=tablet, current_h=hours(health["full_wh"]),
+                            new_h=hours(52.6), **avg.summary()))
+    return dict(start=start, end=end, samples=samples, battery=health,
+                daily_capacity=list(daily.values()), modes=runtime, **power["watts"].summary(),
                 coverage_pct=round(100 * power["watts"].seconds / span, 2),
                 averages={k: power[k].mean() for k in metrics + extras}, archived=archived.summary(),
                 sources={k: v.summary() for k, v in sources.items()},
@@ -290,8 +325,32 @@ def application_rows(d):
     return [(a["name"], f"{a['cpu_score'] / total:.1%}") for a in d["apps"] if total]
 
 
+def battery_rows(d):
+    h = d["battery"]
+    if not h:
+        return []
+    rows = [("Latest", stamp(h["ts"]), h["status"] or "Unknown",
+             "Cap " + fmt(h["charge_cap_pct"], "%"), fmt(h["lux"], " lux")),
+            ("USB sources", fmt(h["usb_sources"]), "USB devices", fmt(h["usb_devices"]),
+             "Output watts unavailable")]
+    rows.append(("Service cgroups populated", "Light " + fmt(h["light_populated"]),
+                 "App Nap " + fmt(h["nap_populated"])))
+    for port in h["usb_ports"] or []:
+        rows.append(("Port " + str(port["port"]), port["role"], "Limit only", fmt(port["limit_w"], " W")))
+    rows.append(("Daily last sample", "Full Wh", "Cycles", "Capacity vs design"))
+    rows.extend((stamp(t), fmt(full), fmt(cycles), fmt(pct, "%")) for t, full, cycles, pct in d["daily_capacity"])
+    return rows
+
+
 def sections(d):
     return {
+        "battery": ("Battery and USB", battery_rows(d)),
+        "modes": ("System draw and projected 90–10% runtime", [
+            (r["supply"] + " · screen " + r["screen"], r["status"] or "Unknown",
+             "USB sources " + fmt(r["usb_sources"]), "reMarkable " + fmt(r["remarkable"]),
+             fmt(r["seconds"], " s"), fmt(r["watts"], " W"), fmt(r["wh"], " Wh"),
+             "Current " + fmt(r["current_h"], " h"), "52.6 Wh " + fmt(r["new_h"], " h"))
+            for r in d["modes"]]),
         "apps": ("Sampled CPU share among listed applications • not watts", application_rows(d)),
         "incidents": ("Power incidents", [(stamp(r["ts"]), r["reason"]) for r in d["incidents"]]),
         "sleep": ("Sleep • approximate battery loss", [(stamp(r["ts"]), fmt(r["seconds"], " s"),
@@ -403,8 +462,8 @@ def page(d, links):
 <div class="metrics">{card("E deep idle",fmt(a["e_idle"], "%"))}{card("P deep idle",fmt(a["p_idle"], "%"))}
 {card("Estimated GPU",fmt(a["gpu_w"], " W"))}{card("Heatpipe rail",fmt(a["heat_w"], " W"))}</div>
 <section><h2>Matched comparison</h2><strong>{safe(comparison(d["comparison"]))}</strong>
-<p>Grouped by power source, display count, panel state, brightness, battery temperature, CPU policy, CPU load and sampled applications. Associations alone do not identify a cause.</p></section>
-<div class="pair">{tables[0]}{tables[1]}</div>{tables[2]}{tables[3]}
+<p>Grouped by power source, charging and USB context where recorded, display count, panel state, brightness, battery temperature, CPU policy, CPU load and sampled applications. Runtime projects observed system draw over at least ten minutes on battery. USB limits are not measurements. Associations alone do not identify a cause.</p></section>
+<div class="pair">{tables[0]}{tables[1]}</div>{"".join(tables[2:])}
 <p>Generated locally. Run m2air-power dashboard --open to refresh. No background browser polling.</p></html>"""
 
 

@@ -17,6 +17,10 @@ class Tests(unittest.TestCase):
         self.sensor = root / "bus/iio/devices/iio:device6"
         self.sensor.mkdir(parents=True)
         (self.sensor / "name").write_text("aop-sensors-als")
+        (self.sensor / "in_illuminance_input").write_text("100")
+        self.ac = root / "class/power_supply/macsmc-ac/online"
+        self.ac.parent.mkdir(parents=True)
+        self.ac.write_text("1")
         self.dpms = root / "class/drm/card1-eDP-1/dpms"
         self.dpms.parent.mkdir(parents=True)
         self.dpms.write_text("On")
@@ -86,6 +90,60 @@ class Tests(unittest.TestCase):
         with self.assertRaises(ValueError):
             light.Channel("display").adjust(80)
         self.assertFalse(light.automatic("display"))
+
+    @patch("light.write")
+    def test_learn_per_source(self, write):
+        light.save("offset", 2)
+        light.save("display", "manual")
+        self.level.write_text("60")
+        light.learn()
+        self.assertTrue(light.automatic("display"))
+        self.assertEqual(light.offset(True), 4)
+        self.assertEqual(light.offset(False), 2)
+        self.ac.write_text("0")
+        light.save("display", "manual")
+        self.level.write_text("42")
+        light.learn()
+        self.assertEqual(light.offset(False), -6)
+        self.assertEqual(light.offset(True), 4)
+        with patch("sys.argv", ["m2air-light", "offset", "0"]):
+            light.main()
+        self.assertEqual([light.offset(ac) for ac in (True, False)], [0, 0])
+        write.assert_not_called()
+
+    def test_learn_rejects_transient_and_extreme_levels(self):
+        with self.assertRaises(ValueError):
+            light.learn()
+        light.save("display", "manual")
+        self.dpms.write_text("Off")
+        with self.assertRaises(ValueError):
+            light.learn()
+        self.dpms.write_text("On")
+        self.level.write_text("100")
+        with self.assertRaises(ValueError):
+            light.learn()
+        self.assertFalse(light.automatic("display"))
+        self.assertEqual(light.offset(True), 0)
+
+    def test_manual_auto_between_samples(self):
+        channel = light.Channel("display")
+        channel.adjust(45)
+        light.save("display", "manual")
+        self.level.write_text("65")
+        light.learn()
+        channel.adjust(65)
+        self.assertTrue(light.automatic("display"))
+        self.assertEqual(channel.expected, 65)
+
+    @patch("light.boottime", side_effect=[100, 100, 410])
+    @patch("light.time.sleep")
+    def test_suspend_mid_transition(self, sleep, clock):
+        def update(device, value):
+            (device / "brightness").write_text(str(value))
+        with patch("light.write", side_effect=update):
+            light.Channel("display").adjust(90)
+        self.assertEqual(self.level.read_text(), "48")
+        self.assertTrue(light.automatic("display"))
 
 
 if __name__ == "__main__":

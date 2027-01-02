@@ -200,9 +200,9 @@ def report(db, start, end, kernels=False, before=None, after=None):
             activity[name] += cpu * min(t - start, window)
         if cpu >= 1:
             apps[t].append(name)
-    # The collector computes CPU deltas over the interval ending at each app snapshot.
-    app_times = iter(sorted(apps))
-    observation = next(app_times, None)
+    # CPU deltas describe a window ending at a scan, not the next 40 seconds
+    # of arbitrary activity. Keep only the recent power intervals until then.
+    pending = collections.deque()
     archived = Average()
     first = db.execute("SELECT MIN(ts) FROM samples").fetchone()[0]
     cutoff = min(end, first if first is not None else end)
@@ -221,8 +221,6 @@ def report(db, start, end, kernels=False, before=None, after=None):
     for row in db.execute("SELECT * FROM samples WHERE ts BETWEEN ? AND ? ORDER BY ts", (start - 610, end)):
         t = row["ts"]
         prev, last = last, row
-        while observation is not None and observation < t:
-            observation = next(app_times, None)
         if t <= start:
             continue
         samples += 1
@@ -278,16 +276,35 @@ def report(db, start, end, kernels=False, before=None, after=None):
         if installed not in (1, "legacy") or installed != prior.get("collector_installed", "legacy"):
             continue
         # No guessing through missing application observations or offline sensors.
-        if (observation is None or observation - t > 40 or
-                any(row[k] is None for k in ("brightness", "temp", "ac", "displays", "profile", "e_pct", "p_pct"))
+        if (any(row[k] is None for k in ("brightness", "temp", "ac", "displays", "profile", "e_pct", "p_pct"))
                 or detail.get("dpms") is None):
             continue
         key = (installed, conditions(detail), row["ac"], int(row["brightness"] // 10), row["displays"], detail["dpms"],
-               row["profile"], int(row["temp"] // 5), tuple(sorted(apps[observation][:2])),
+               row["profile"], int(row["temp"] // 5),
                int(row["e_pct"] // 10), int(row["p_pct"] // 5),
                None if row["gpu_pct"] is None else int(row["gpu_pct"] // 5),
                detail.get("online"), detail.get("boost"), detail.get("e_max_khz"), detail.get("p_max_khz"))
-        group[key].record(t, dt, watts)
+        # A skipped interval breaks continuity. A scan with no busy app also
+        # closes the window, so the next busy scan cannot inherit idle time.
+        if pending and (prev["ts"] != pending[-1][0] or "apps_seconds" in prior or prev["ts"] in apps):
+            pending.clear()
+        while pending and t - pending[0][0] > 40:
+            pending.popleft()
+        pending.append((t, dt, watts, key))
+        if t not in apps:
+            continue
+        # Older records lack an explicit duration. Use only the ending sample.
+        window = detail.get("apps_seconds", row["dt"])
+        if window is None or not 0 < window <= 40:
+            continue
+        # Reject the entire snapshot if it straddled a transition. Timestamps
+        # are integer seconds, while the scan duration is measured to milliseconds.
+        if pending[0][0] - pending[0][1] > t - window + 1:
+            continue
+        names = tuple(sorted(apps[t][:2]))
+        for at, duration, draw, bucket in pending:
+            if at - duration >= t - window - 1:
+                group[bucket + (names,)].record(at, duration, draw)
     def events(table):
         return [dict(r) for r in db.execute(f"SELECT * FROM {table} WHERE ts>? AND ts<=? ORDER BY ts", (start, end))]
     runtime = []

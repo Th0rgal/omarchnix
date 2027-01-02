@@ -62,3 +62,9 @@ All readings contribute to observed energy. Matched comparisons exclude a
 different collector, a failed identity lookup and intervals crossing a change.
 Historical records that predate the check can match only other historical
 records. A matching collector does not establish the version of other services.
+
+Application CPU snapshots describe time *ending* at the scan. Comparison
+buckets use only fully covered intervals from the same uninterrupted context.
+A scan spanning a generation, power-source or peripheral change is excluded.
+For older snapshots without a measured duration, only the ending sample is
+eligible. The observed energy total remains independent of application data.

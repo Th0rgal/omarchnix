@@ -125,6 +125,18 @@ class Tests(unittest.TestCase):
         self.assertFalse(light.automatic("display"))
         self.assertEqual(light.offset(True), 0)
 
+    def test_learn_saturated(self):
+        (self.sensor / "in_illuminance_input").write_text("5000")
+        light.save("display", "manual")
+        self.level.write_text("85")
+        light.learn()
+        self.assertEqual(light.targets(5000, True, light.offset(True))["display"], 85)
+        light.save("display", "manual")
+        self.level.write_text("80")
+        with self.assertRaises(ValueError):
+            light.learn()
+        self.assertFalse(light.automatic("display"))
+
     def test_manual_auto_between_samples(self):
         channel = light.Channel("display")
         channel.adjust(45)

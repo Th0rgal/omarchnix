@@ -87,9 +87,14 @@ def learn():
     maximum = int((panel / "max_brightness").read_text())
     level = int((panel / "brightness").read_text())
     ac = plugged()
-    baseline = targets(ambient(), ac, 0)["display"]
-    points = round(level * 100 / maximum) - baseline
-    if abs(points) > 25:
+    lux = ambient()
+    if maximum <= 0 or level <= 0:
+        raise ValueError("Panel unavailable or blank")
+    desired = round(level * 100 / maximum)
+    # Invert the actual clamped curve, preferring the smallest correction.
+    points = next((p for p in sorted(range(-25, 26), key=abs)
+                   if targets(lux, ac, p)["display"] == desired), None)
+    if points is None:
         raise ValueError("Adjustment exceeds 25 points; keeping manual brightness")
     save(offset_key(ac), points)
     save("display", "auto")
@@ -178,6 +183,8 @@ def run():
             previous = now
             if visible() and any(automatic(name) for name in DEVICES):
                 lux = ambient()
+                if not automatic("display") or channels[0].expected is None:
+                    filtered = None
                 filtered = lux if filtered is None else 0.65 * filtered + 0.35 * lux
                 ac = plugged()
                 goals = targets(filtered, ac, offset(ac))

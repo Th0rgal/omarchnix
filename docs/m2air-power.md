@@ -50,3 +50,15 @@ Disable the telemetry option and rebuild to stop collection persistently.
 For a temporary stop, run `systemctl --user stop m2air-telemetry`.
 A rollback leaves recorded history in place. If a hardware test regresses,
 return to the known-good boot generation before continuing.
+
+### Collector identity during a switch
+
+A user service can keep its old executable across activation. Each sample
+compares the device and inode of the running collector with the binary under
+`/run/current-system/sw/bin`. Only the match result is stored. The timeline
+shows changes even within a single system generation.
+
+All readings contribute to observed energy. Matched comparisons exclude a
+different collector, a failed identity lookup and intervals crossing a change.
+Historical records that predate the check can match only other historical
+records. A matching collector does not establish the version of other services.

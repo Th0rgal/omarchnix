@@ -75,6 +75,20 @@ class PowerTest(unittest.TestCase):
             self.db.execute("ROLLBACK TO change")
             self.db.execute("RELEASE change")
 
+    def test_preview_energy_is_retained_but_not_credited_to_a_generation(self):
+        for t in range(10, 300, 10):
+            self.sample(t, 10, 5, "a" if t <= 150 else "b")
+        baseline = cli.report(self.db, 0, 300)
+        for value in (None, 0, 1):
+            self.db.execute("UPDATE samples SET details=json_set(details,'$.collector_installed',?) WHERE generation='b'", (value,))
+            report = cli.report(self.db, 0, 300)
+            self.assertEqual(report["comparison"]["matched_seconds"], 0)
+            self.assertEqual(report["watts"], baseline["watts"])
+        self.db.execute("UPDATE samples SET details=json_set(details,'$.collector_installed',1)")
+        self.assertEqual(cli.report(self.db, 0, 300)["comparison"], baseline["comparison"])
+        self.db.execute("UPDATE samples SET details=json_set(details,'$.collector_installed',0)")
+        self.assertEqual(cli.report(self.db, 0, 300)["comparison"]["matched_seconds"], 0)
+
     def test_matching(self):
         for t in range(10, 300, 10):
             self.sample(t, 10, 4 if t <= 150 else 8, "a" if t <= 150 else "b")
